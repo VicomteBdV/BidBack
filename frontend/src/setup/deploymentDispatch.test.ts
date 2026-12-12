@@ -4,7 +4,7 @@ const confirmation = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/testnetDeploymentConfirmation", () => ({ confirmTestnetDeployment: confirmation }));
 import { createUnsignedTestnetDeploymentPlan, type UnsignedDeploymentIntent } from "@/lib/testnetDeploymentPlan";
 import { beginAttempt, confirmedHashes, journalKey, loadJournal, newJournal, parseSetupConfig, pendingAttempt, saveJournal, updateAttempt, type DeploymentJournal } from "./deploymentSession";
-import { createSetupReadRpc, initializeDeployment, quoteExecutionFee, requestDeploymentTransaction, verifyDeployment, type DeploymentServices } from "./deploymentDispatch";
+import { checkWalletReads, createSetupReadRpc, initializeDeployment, quoteExecutionFee, requestDeploymentTransaction, verifyDeployment, type DeploymentServices } from "./deploymentDispatch";
 const account = `0x${"12".repeat(20)}` as Address, hash = `0x${"ab".repeat(32)}` as Hex;
 function fixture() {
   const config = parseSetupConfig({ version: 1, chainId: 84532, roles: { deployer: account, finalOwner: account, feeRecipient: account } });
@@ -159,5 +159,41 @@ describe("read-only setup preparation and recovery", () => {
     await expect(rpc.request({ method: "eth_sendTransaction", params: [] })).rejects.toThrow(/only permits/); expect(fetcher).toHaveBeenCalledTimes(1);
     fetcher.mockResolvedValueOnce({ ok: true, json: async () => ({ jsonrpc: "2.0", id: -1, result: "0x25" }) });
     await expect(rpc.request({ method: "eth_chainId", params: [] })).rejects.toThrow(/could not verify/);
+  });
+});
+
+describe("read-only wallet diagnosis", () => {
+  it("runs the preflight without a write or signature", async () => {
+    const f = fixture();
+    f.storage.setItem.mockClear();
+    await checkWalletReads(f.journal, f.services);
+    expect(f.wallet.request.mock.calls.map(([r]) => r.method)).toEqual([
+      "eth_accounts", "eth_chainId", "eth_accounts", "eth_chainId", "eth_getTransactionCount"
+    ]);
+    expect(f.storage.setItem).not.toHaveBeenCalled();
+  });
+  it.each([
+    ["Wallet", "eth_getTransactionCount", "0x025", "leading zero"],
+    ["Wallet", "eth_chainId", 84532, "non-string"],
+    ["Base RPC", "eth_getBalance", "private detail", "invalid hex"],
+    ["Base RPC", "eth_gasPrice", null, "non-string"]
+  ] as const)("identifies %s %s and keeps both paths closed", async (source, method, value, reason) => {
+    const f = fixture();
+    const client = source === "Wallet" ? f.wallet : f.rpc;
+    const original = client.request.getMockImplementation()!;
+    client.request.mockImplementation(async (r: { method: string; params?: readonly unknown[] }) =>
+      r.method === method ? value : original({ ...r, params: r.params ?? [] } as { method: string; params: readonly unknown[] }));
+    f.storage.setItem.mockClear();
+    const message = source + " " + method + " returned an invalid quantity (" + reason + "). No transaction was requested.";
+    await expect(checkWalletReads(f.journal, f.services)).rejects.toMatchObject({ message });
+    await expect(requestDeploymentTransaction(f.journal, f.intent, f.services)).rejects.toMatchObject({ message });
+    expect(f.sends()).toHaveLength(0);
+    expect(f.storage.setItem).not.toHaveBeenCalled();
+  });
+  it("does not display raw provider errors", async () => {
+    const f = fixture();
+    f.wallet.request.mockRejectedValueOnce(new Error("private detail"));
+    await expect(checkWalletReads(f.journal, f.services)).rejects.toThrow(/^Could not verify the selected wallet or checkpoint/);
+    expect(f.sends()).toHaveLength(0);
   });
 });
