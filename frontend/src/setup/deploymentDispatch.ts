@@ -28,8 +28,19 @@ export function createSetupReadRpc(): SetupRpc {
     finally { clearTimeout(timeout); }
   } };
 }
-function quantity(value: unknown): bigint {
-  if (typeof value !== "string" || !/^0x(?:0|[1-9a-fA-F][0-9a-fA-F]*)$/.test(value)) throw new Error("The network returned incomplete data. No transaction was requested.");
+class ReadFailure extends Error {}
+type QuantityMethod = "eth_chainId" | "eth_getTransactionCount" | "eth_getBalance" |
+  "eth_estimateGas" | "eth_gasPrice" | "eth_maxPriorityFeePerGas";
+
+async function readQuantity(client: SetupRpc, source: "Wallet" | "Base RPC", method: QuantityMethod, params: readonly unknown[]): Promise<bigint> {
+  const label = source + " " + method;
+  let value: unknown;
+  try { value = await client.request({ method, params }); }
+  catch { throw new ReadFailure(label + " failed. No transaction was requested."); }
+  if (typeof value !== "string" || !/^0x(?:0|[1-9a-fA-F][0-9a-fA-F]*)$/.test(value)) {
+    const reason = typeof value !== "string" ? "non-string" : /^0x0[0-9a-fA-F]+$/.test(value) ? "leading zero" : "invalid hex";
+    throw new ReadFailure(label + " returned an invalid quantity (" + reason + "). No transaction was requested.");
+  }
   return BigInt(value);
 }
 const hex = (value: bigint | number): Hex => `0x${value.toString(16)}`;
@@ -38,7 +49,7 @@ async function identity(wallet: SelectedSetupWallet, config: SetupConfig) {
   await wallet.assertCurrent();
   const accounts = await wallet.request({ method: "eth_accounts", params: [] });
   if (!Array.isArray(accounts) || typeof accounts[0] !== "string" || accounts[0].toLowerCase() !== config.roles.deployer.toLowerCase() ||
-    quantity(await wallet.request({ method: "eth_chainId", params: [] })) !== 84532n) throw new Error("The selected wallet or network changed. Reconnect the configured test account.");
+    await readQuantity(wallet, "Wallet", "eth_chainId", []) !== 84532n) throw new Error("The selected wallet or network changed. Reconnect the configured test account.");
 }
 export async function initializeDeployment(providedConfig: SetupConfig, services: DeploymentServices): Promise<DeploymentJournal> {
   const config = parseSetupConfig(providedConfig);
@@ -46,7 +57,7 @@ export async function initializeDeployment(providedConfig: SetupConfig, services
   return services.lock(lockKey(config), async () => {
     const existing = loadJournal(services.storage, config); if (existing) return existing;
     const wallet = await services.resolveWallet(); await identity(wallet, config);
-    const nonce = quantity(await services.rpc.request({ method: "eth_getTransactionCount", params: [config.roles.deployer, "pending"] }));
+    const nonce = await readQuantity(services.rpc, "Base RPC", "eth_getTransactionCount", [config.roles.deployer, "pending"]);
     if (nonce > BigInt(Number.MAX_SAFE_INTEGER - 15)) throw new Error("The account nonce is unsupported.");
     const result = await confirmTestnetDeployment(services.rpc as DeploymentReadClient,
       { chainId: config.chainId, roles: config.roles, startingNonce: Number(nonce) },
@@ -93,13 +104,43 @@ function transactionFields(intent: UnsignedDeploymentIntent) {
 export async function quoteExecutionFee(providedIntent: UnsignedDeploymentIntent, rpc: SetupRpc): Promise<ExecutionQuote> {
   const intent = Object.freeze({ ...providedIntent });
   if (intent.chainId !== 84532 || intent.value !== 0n) throw new Error("Only zero-value Base Sepolia setup operations are supported.");
-  const gasEstimate = quantity(await rpc.request({ method: "eth_estimateGas", params: [transactionFields(intent)] }));
-  const gasPrice = quantity(await rpc.request({ method: "eth_gasPrice", params: [] }));
-  const priority = quantity(await rpc.request({ method: "eth_maxPriorityFeePerGas", params: [] }));
+  const gasEstimate = await readQuantity(rpc, "Base RPC", "eth_estimateGas", [transactionFields(intent)]);
+  const gasPrice = await readQuantity(rpc, "Base RPC", "eth_gasPrice", []);
+  const priority = await readQuantity(rpc, "Base RPC", "eth_maxPriorityFeePerGas", []);
   if (gasEstimate <= 0n || gasEstimate > 30_000_000n || gasPrice <= 0n || priority > gasPrice * 2n) throw new Error("The network fee estimate is unsupported. Nothing was sent.");
   const gas = (gasEstimate * 120n + 99n) / 100n, maxFeePerGas = gasPrice * 2n + priority;
   return Object.freeze({ gas, maxFeePerGas, maxPriorityFeePerGas: priority, maxExecutionFeeWei: gas * maxFeePerGas });
 }
+async function preflight(journal: DeploymentJournal, intent: UnsignedDeploymentIntent, services: DeploymentServices) {
+  const wallet = await services.resolveWallet(); await identity(wallet, journal.config);
+  const transaction = transactionFields(intent), quote = await quoteExecutionFee(intent, services.rpc);
+  const balance = await readQuantity(services.rpc, "Base RPC", "eth_getBalance", [intent.account, "pending"]);
+  if (balance < quote.maxExecutionFeeWei) throw new ReadFailure("The test account does not cover the estimated execution gas. No transaction was requested.");
+  await identity(wallet, journal.config);
+  if (await readQuantity(services.rpc, "Base RPC", "eth_getTransactionCount", [intent.account, "pending"]) !== BigInt(intent.nonce) ||
+    await readQuantity(wallet, "Wallet", "eth_getTransactionCount", [intent.account, "pending"]) !== BigInt(intent.nonce)) throw new ReadFailure("The pending nonce changed. Reload and verify this checkpoint; nothing was sent.");
+  topLevel(); assertCurrentJournal(services.storage, journal);
+  return { wallet, transaction, quote };
+}
+
+/** Exercise the same reads without creating an attempt or exposing a send path. */
+export async function checkWalletReads(provided: DeploymentJournal, services: DeploymentServices): Promise<void> {
+  const journal = parseJournal(JSON.stringify(provided));
+  topLevel();
+  await services.lock(lockKey(journal.config), async () => {
+    assertCurrentJournal(services.storage, journal);
+    if (pendingAttempt(journal)) throw new Error("Resolve the existing attempt first.");
+    const result = await verification(journal, services.rpc);
+    if (result.status !== "verified" || !result.next) throw new Error("Verify the checkpoint before checking the wallet.");
+    try {
+      await preflight(journal, result.next, services);
+    } catch (error) {
+      if (error instanceof ReadFailure) throw error;
+      throw new Error("Could not verify the selected wallet or checkpoint. No transaction was requested.");
+    }
+  });
+}
+
 /** One explicit UI action, one possible type-2 transaction request, with a write-ahead checkpoint. */
 export async function requestDeploymentTransaction(providedJournal: DeploymentJournal, providedDisplayed: UnsignedDeploymentIntent, services: DeploymentServices): Promise<DispatchResult> {
   const journal = parseJournal(JSON.stringify(providedJournal)), displayed = Object.freeze({ ...providedDisplayed });
@@ -109,14 +150,7 @@ export async function requestDeploymentTransaction(providedJournal: DeploymentJo
     if (pendingAttempt(journal)) throw new Error("Resolve the existing attempt first. Nothing was sent.");
     const result = await verification(journal, services.rpc);
     if (result.status !== "verified" || !result.next || !sameIntent(result.next, displayed)) throw new Error("The displayed operation could not be verified again. Nothing was sent.");
-    const intent = result.next, wallet = await services.resolveWallet(); await identity(wallet, journal.config);
-    const transaction = transactionFields(intent), quote = await quoteExecutionFee(intent, services.rpc);
-    const balance = quantity(await services.rpc.request({ method: "eth_getBalance", params: [intent.account, "pending"] }));
-    if (balance < quote.maxExecutionFeeWei) throw new Error("The test account does not cover the estimated execution gas. No transaction was requested.");
-    await identity(wallet, journal.config);
-    if (quantity(await services.rpc.request({ method: "eth_getTransactionCount", params: [intent.account, "pending"] })) !== BigInt(intent.nonce) ||
-      quantity(await wallet.request({ method: "eth_getTransactionCount", params: [intent.account, "pending"] })) !== BigInt(intent.nonce)) throw new Error("The pending nonce changed. Reload and verify this checkpoint; nothing was sent.");
-    topLevel(); assertCurrentJournal(services.storage, journal);
+    const { wallet, transaction, quote } = await preflight(journal, result.next, services);
     const written = beginAttempt(journal); saveJournal(services.storage, written);
     let returnedHash: Hex | undefined;
     try {
