@@ -6,7 +6,7 @@ import { createUnsignedTestnetDeploymentPlan, type UnsignedDeploymentIntent } fr
 import { beginAttempt, confirmedHashes, journalKey, loadJournal, newJournal, parseSetupConfig, pendingAttempt, saveJournal, updateAttempt, type DeploymentJournal } from "./deploymentSession";
 import { checkWalletReads, createSetupReadRpc, initializeDeployment, quoteExecutionFee, requestDeploymentTransaction, verifyDeployment, type DeploymentServices } from "./deploymentDispatch";
 const account = `0x${"12".repeat(20)}` as Address, hash = `0x${"ab".repeat(32)}` as Hex;
-function fixture() {
+function fixture({ walletNonce = "0x25", rpcNonce = "0x25" }: { walletNonce?: unknown; rpcNonce?: unknown } = {}) {
   const config = parseSetupConfig({ version: 1, chainId: 84532, roles: { deployer: account, finalOwner: account, feeRecipient: account } });
   const journal = newJournal(config, 37, { number: "0x10", hash });
   const values = new Map<string, string>(), storage = { getItem: vi.fn((key: string) => values.get(key) ?? null), setItem: vi.fn((key: string, value: string) => { values.set(key, value); }) };
@@ -14,7 +14,7 @@ function fixture() {
   const intent = createUnsignedTestnetDeploymentPlan({ chainId: 84532, roles: config.roles, startingNonce: 37 }).next({ chainId: 84532, account, nonce: 37 })!;
   confirmation.mockResolvedValue({ status: "verified", anchor: { number: 16n, hash }, next: intent, observations: [], scope: "trusted-rpc-observation; not-wallet-capability-or-L1-finality" });
   const rpc = { request: vi.fn(async ({ method }: { method: string }): Promise<unknown> => {
-    if (method === "eth_getTransactionCount") return "0x25";
+    if (method === "eth_getTransactionCount") return rpcNonce;
     if (method === "eth_estimateGas") return "0x186a0";
     if (method === "eth_gasPrice") return "0xa";
     if (method === "eth_maxPriorityFeePerGas") return "0x1";
@@ -24,7 +24,7 @@ function fixture() {
   const wallet = { assertCurrent: vi.fn(async () => {}), request: vi.fn(async ({ method, params }: { method: string; params: readonly unknown[] }): Promise<unknown> => {
     if (method === "eth_accounts") return [account];
     if (method === "eth_chainId") return "0x14a34";
-    if (method === "eth_getTransactionCount") return "0x25";
+    if (method === "eth_getTransactionCount") return walletNonce;
     if (method === "eth_sendTransaction") {
       expect(pendingAttempt(loadJournal(storage, config)!)?.phase).toBe("dispatching");
       expect(params).toHaveLength(1); return hash;
@@ -159,6 +159,42 @@ describe("read-only setup preparation and recovery", () => {
     await expect(rpc.request({ method: "eth_sendTransaction", params: [] })).rejects.toThrow(/only permits/); expect(fetcher).toHaveBeenCalledTimes(1);
     fetcher.mockResolvedValueOnce({ ok: true, json: async () => ({ jsonrpc: "2.0", id: -1, result: "0x25" }) });
     await expect(rpc.request({ method: "eth_chainId", params: [] })).rejects.toThrow(/could not verify/);
+  });
+});
+
+describe("wallet pending nonce compatibility", () => {
+  it.each([37, 37n])("accepts a matching numeric wallet nonce %s and sends only canonical hex", async walletNonce => {
+    const f = fixture({ walletNonce });
+    f.storage.setItem.mockClear();
+    await checkWalletReads(f.journal, f.services);
+    expect(f.storage.setItem).not.toHaveBeenCalled();
+    expect(f.sends()).toHaveLength(0);
+    const result = await requestDeploymentTransaction(f.journal, f.intent, f.services);
+    expect(result.status).toBe("submitted");
+    expect(f.sends()).toHaveLength(1);
+    expect(f.sends()[0][0].params[0]).toMatchObject({ nonce: "0x25" });
+    for (const client of [f.wallet, f.rpc]) {
+      expect(client.request.mock.calls.filter(([r]) => r.method === "eth_getTransactionCount")).toHaveLength(2);
+      expect(client.request).toHaveBeenCalledWith({ method: "eth_getTransactionCount", params: [account, "pending"] });
+    }
+  });
+  it.each([
+    { walletNonce: 38 }, { walletNonce: 36n }, { walletNonce: 37.5 }, { walletNonce: -1 }, { walletNonce: -1n },
+    { walletNonce: Number.MAX_SAFE_INTEGER + 1 }, { walletNonce: 2n ** 53n }, { walletNonce: "37" },
+    { walletNonce: 37, rpcNonce: 37 }, { walletNonce: 37n, rpcNonce: 37n }, { walletNonce: 37, rpcNonce: "0x26" },
+    { walletNonce: null, reason: "null" }, { walletNonce: { value: "private detail" }, reason: "object" }
+  ])("blocks invalid or conflicting pending nonces on both paths (case %#)", async input => {
+    const f = fixture(input);
+    f.storage.setItem.mockClear();
+    for (const action of [() => checkWalletReads(f.journal, f.services), () => requestDeploymentTransaction(f.journal, f.intent, f.services)]) {
+      if ("reason" in input) {
+        await expect(action()).rejects.toMatchObject({
+          message: "Wallet eth_getTransactionCount returned an invalid pending nonce (" + input.reason + "). No transaction was requested."
+        });
+      } else await expect(action()).rejects.toThrow();
+    }
+    expect(f.storage.setItem).not.toHaveBeenCalled();
+    expect(f.sends()).toHaveLength(0);
   });
 });
 
