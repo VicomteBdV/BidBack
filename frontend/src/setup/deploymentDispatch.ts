@@ -37,6 +37,14 @@ async function readQuantity(client: SetupRpc, source: "Wallet" | "Base RPC", met
   let value: unknown;
   try { value = await client.request({ method, params }); }
   catch { throw new ReadFailure(label + " failed. No transaction was requested."); }
+  // Only the wallet's pending nonce can arrive as a decoded integer.
+  // Preflight still requires both sources to match the verified intent.
+  if (source === "Wallet" && method === "eth_getTransactionCount" && params[1] === "pending" && typeof value !== "string") {
+    if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0) return BigInt(value);
+    if (typeof value === "bigint" && value >= 0n && value <= BigInt(Number.MAX_SAFE_INTEGER)) return value;
+    const kind = value === null ? "null" : typeof value;
+    throw new ReadFailure(label + " returned an invalid pending nonce (" + kind + "). No transaction was requested.");
+  }
   if (typeof value !== "string" || !/^0x(?:0|[1-9a-fA-F][0-9a-fA-F]*)$/.test(value)) {
     const reason = typeof value !== "string" ? "non-string" : /^0x0[0-9a-fA-F]+$/.test(value) ? "leading zero" : "invalid hex";
     throw new ReadFailure(label + " returned an invalid quantity (" + reason + "). No transaction was requested.");
