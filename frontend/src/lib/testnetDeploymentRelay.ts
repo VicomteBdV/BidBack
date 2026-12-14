@@ -37,12 +37,15 @@ export function relayEnvelope(tx: Tx, intent: UnsignedDeploymentIntent) {
   if (intent.kind === "create" || !intent.to || intent.chainId !== 84532 || tx.chainId !== 84532 || tx.value !== 0n ||
       !same(tx.to, manager) || same(tx.from, intent.account) || tx.input.length !== 2 + 2 * (4 + 59 * 32)) return null;
   const field = (word: number, bytes = 32) => slice(tx.input, 4 + 32 * word, 4 + 32 * word + bytes);
+  // The signed terms pack three addresses. Preserve their order for signature and log checks.
+  const redeemers = field(36, 60);
+  if (![0, 20, 40].some(offset => same(slice(redeemers, offset, offset + 20), tx.from))) return null;
   const execution = concatHex([intent.to, zeroHash, intent.data]);
   const caveat = (enforcer: Address, terms: Hex) => ({ enforcer, terms, args: "0x" as const });
   const permission = {
     delegate: "0x0000000000000000000000000000000000000a11", delegator: intent.account,
     authority: toHex((1n << 256n) - 1n, { size: 32 }), salt: BigInt(field(13)),
-    caveats: [caveat(uses, one), caveat(expiry, field(30)), caveat(redeemer, concatHex([field(36, 40), tx.from])),
+    caveats: [caveat(uses, one), caveat(expiry, field(30)), caveat(redeemer, redeemers),
       caveat(exactCall, execution)], signature: field(48, 65)
   } as const;
   const context = encodeAbiParameters(parseAbiParameters(`${tuple}[]`), [[permission]]);

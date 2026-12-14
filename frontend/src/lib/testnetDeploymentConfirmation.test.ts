@@ -91,7 +91,8 @@ vi.mock("viem", async importOriginal => {
     keccak256: (value: Hex) => relayMocks.runtimes.get(value) ?? real.keccak256(value) };
 });
 
-function relayFixture(count = 7, indices = [6]) {
+const redeemers = [addr(57), addr(56), addr(55)] as const;
+function relayFixture(count = 7, indices = [6], senders: readonly Address[] = [], signedRedeemers: Hex = concatHex(redeemers)) {
   const f = fixture(count, true);
   const external: Record<string, Hex> = {
     "0xdb9b1e94b5b69df7e401ddbede43491141047db3": "0xa6f025f7bb23ddc0e2546eec56400672c3dfac88c12963bfeb2b5e1121aeee4a",
@@ -101,7 +102,7 @@ function relayFixture(count = 7, indices = [6]) {
     "0xe144b0b2618071b4e56f746313528a669c7e65c5": "0x0acea3889e6bab48774ee99ed9ada1b91875bde5a15976330063e91998e84228",
     "0x146713078d39ecc1f5338309c28405ccf85abfbb": "0xd695eefffb5a4da6d7db7dbae12d3a85dff43d9b274b1217ad1498d73539dc5e"
   };
-  const manager = "0xdb9b1e94b5b69df7e401ddbede43491141047db3", sender = addr(55);
+  const manager = "0xdb9b1e94b5b69df7e401ddbede43491141047db3";
   const enforcers = Object.keys(external).slice(2) as Address[];
   const owner = f.config.roles.deployer;
   const userCode = "0xef010063c0c19a282a1b52b07dd5a65b58948a07dae32b";
@@ -115,7 +116,8 @@ function relayFixture(count = 7, indices = [6]) {
     if (!indices.includes(i)) { tx.nonce = q(nonce++); continue; }
     const target = tx.to as Address, data = tx.input as Hex;
     const call = concatHex([target, hash(0), data]);
-    const terms = [one, hash(99), concatHex([hash(77), "0x0000000000000000", sender]), call];
+    const sender = senders[indices.indexOf(i)] ?? redeemers[2];
+    const terms = [one, hash(99), signedRedeemers, call];
     const caveats = enforcers.map((enforcer, j) => ({ enforcer, terms: terms[j] }));
     const delegation = { delegate: addr(0xa11), delegator: owner, authority: `0x${"ff".repeat(32)}` as Hex, caveats, salt: BigInt(i) };
     const id = hashStruct({ types: {
@@ -157,6 +159,32 @@ function relayFixture(count = 7, indices = [6]) {
 }
 
 describe("Base Sepolia single-call relay recovery", () => {
+  it.each([0, 1, 2])("accepts the outer sender at signed redeemer index %i", async slot => {
+    const sender = redeemers[slot];
+    const result = await relayFixture(7, [6], [sender]).verify();
+    if (result.status !== "verified") throw Error(result.reason);
+    expect(result.observations[6].transaction.from).toBe(sender);
+    expect(result.next?.nonce).toBe(43);
+  });
+  it("verifies consecutive operations 7 and 8 from the last and middle redeemers", async () => {
+    const senders = [redeemers[2], redeemers[1]];
+    const result = await relayFixture(8, [6, 7], senders).verify();
+    if (result.status !== "verified") throw Error(result.reason);
+    expect(result.observations.slice(6).map(o => o.transaction.from)).toEqual(senders);
+    expect(result.next).toMatchObject({ index: 8, nonce: 43 });
+    expect(relayMocks.signer).toHaveBeenCalledTimes(2);
+  });
+  it.each([
+    ["absent", concatHex([addr(58), addr(59), addr(60)])],
+    // The final byte of slot 0 and first 19 bytes of slot 1 form addr(55).
+    ["unaligned", concatHex([addr(256), addr(55 * 256), addr(58)])],
+    ["59 bytes", concatHex([addr(55), addr(56), `0x${"11".repeat(19)}`])],
+    ["61 bytes", concatHex([addr(55), addr(56), addr(57), "0x00"])]
+  ] as const)("rejects %s redeemer membership even with matching delegation logs", async (kind, terms) => {
+    if (kind === "unaligned") expect(terms.slice(2 + 19 * 2, 2 + 39 * 2)).toBe(addr(55).slice(2));
+    const f = relayFixture(7, [6], [addr(55)], terms);
+    expectBlocked(await f.verify());
+  });
   it.each([[7, [6], 43], [8, [6], 44], [10, [6, 8, 9], 44], [15, [6,7,8,9,10,11,12,13,14], 43]] as const)(
     "reconciles an exact mixed prefix of %i calls", async (count, indices, nonce) => {
       const f = relayFixture(count, [...indices]), result = await f.verify();
