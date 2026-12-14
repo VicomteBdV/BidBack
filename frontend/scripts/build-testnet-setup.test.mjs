@@ -5,6 +5,10 @@ import os from "node:os";
 import path from "node:path";
 import { prepareSetupProject, sourceFiles, publicEnvironment, validateSetupBuildEnvironment } from "./build-testnet-setup.mjs";
 
+// All targets are temporary directories. Junctions exercise lstat's link check
+// without requiring Windows Developer Mode or elevated symlink privileges.
+const directoryLink = process.platform === "win32" ? "junction" : "dir";
+
 function fixture() {
   const root = mkdtempSync(path.join(os.tmpdir(), "bidback-setup-builder-"));
   for (const file of sourceFiles) { mkdirSync(path.dirname(path.join(root, file)), { recursive: true }); writeFileSync(path.join(root, file), `Fixture ${file}\n`); }
@@ -33,7 +37,7 @@ test("refuses symlinked source files and parent directories", () => {
     const root = fixture(), outside = mkdtempSync(path.join(os.tmpdir(), "bidback-outside-"));
     try {
       const selected = path.join(root, target); rmSync(selected, { recursive: true });
-      symlinkSync(outside, selected);
+      symlinkSync(outside, selected, directoryLink);
       assert.throws(() => prepareSetupProject(root), /symbolic links/);
       assert.equal(existsSync(path.join(root, ".next/setup-source")), false);
     } finally { rmSync(root, { recursive: true, force: true }); rmSync(outside, { recursive: true, force: true }); }
@@ -42,7 +46,7 @@ test("refuses symlinked source files and parent directories", () => {
 test("refuses symlinked staging roots without deleting their targets", () => {
   const root = fixture(), outside = mkdtempSync(path.join(os.tmpdir(), "bidback-stage-"));
   try {
-    writeFileSync(path.join(outside, "keep"), "keep"); symlinkSync(outside, path.join(root, ".next"));
+    writeFileSync(path.join(outside, "keep"), "keep"); symlinkSync(outside, path.join(root, ".next"), directoryLink);
     assert.throws(() => prepareSetupProject(root), /staging/); assert.equal(readFileSync(path.join(outside, "keep"), "utf8"), "keep");
   } finally { rmSync(root, { recursive: true, force: true }); rmSync(outside, { recursive: true, force: true }); }
 });

@@ -1,5 +1,6 @@
 import { decodeFunctionResult, encodeFunctionData, sha256, type Abi, type Address, type Hex } from "viem";
 import artifacts from "@/contracts/testnetDeploymentArtifacts.json";
+import { verifyRelay } from "./testnetDeploymentRelay";
 import { amountRankParamsControllerAbi } from "@/contracts/paramsControllerAbi";
 import { createUnsignedTestnetDeploymentPlan, deploymentChainId, type DeploymentContext, type DeploymentModule,
   type DeploymentObservation, type DeploymentRoles, type UnsignedDeploymentIntent } from "./testnetDeploymentPlan";
@@ -101,7 +102,9 @@ export async function confirmTestnetDeployment(
     const context = Object.freeze({ ...selectedContext });
     if (!Array.isArray(transactionHashes) || transactionHashes.length > 15 || !transactionHashes.every(hash)) fail("input");
     const hashes = Object.freeze([...transactionHashes]);
-    if (new Set(hashes.map(value => value.toLowerCase())).size !== hashes.length || context.nonce !== plan.startingNonce + hashes.length) fail("input");
+    if (new Set(hashes.map(value => value.toLowerCase())).size !== hashes.length ||
+      !Number.isSafeInteger(context.nonce) || context.nonce < plan.startingNonce + Math.min(hashes.length, 6) ||
+      context.nonce > plan.startingNonce + hashes.length) fail("input");
     try { plan.next({ ...context, nonce: plan.startingNonce }); } catch { fail("input"); }
     // This compiled profile has no immutables. A different profile needs a separate substitution verifier.
     for (const module of modules) {
@@ -120,12 +123,15 @@ export async function confirmTestnetDeployment(
     const blocks = new Map<bigint, Block>();
     const blockHeights = new Map<string, bigint>([[anchor.hash.toLowerCase(), anchor.number]]);
     const observations: DeploymentObservation[] = [];
+    let nonce = plan.startingNonce;
     for (let index = 0; index < hashes.length; index++) {
-      const expected = plan.next({ ...context, nonce: plan.startingNonce + index }, observations)!;
+      const expected = plan.next({ ...context, nonce }, observations)!;
       const tx = await read("eth_getTransactionByHash", [hashes[index]]);
       const receipt = await read("eth_getTransactionReceipt", [hashes[index]]);
       const observed = observation(tx, receipt, expected.stepId, hashes[index]);
-      try { plan.next({ ...context, nonce: plan.startingNonce + index + 1 }, [...observations, observed]); } catch { fail("transaction"); }
+      const relayed = !same(observed.transaction.from, plan.roles.deployer);
+      if (!relayed) nonce++;
+      try { plan.next({ ...context, nonce }, [...observations, observed]); } catch { fail("transaction"); }
       if (observed.transaction.blockNumber >= anchor.number) fail("canonicality"); // At least two observed confirmations.
       let canonical = blocks.get(observed.transaction.blockNumber);
       if (!canonical) {
@@ -137,6 +143,17 @@ export async function confirmTestnetDeployment(
       const knownHeight = blockHeights.get(canonical.hash.toLowerCase());
       if (knownHeight !== undefined && knownHeight !== canonical.number) fail("canonicality");
       blockHeights.set(canonical.hash.toLowerCase(), canonical.number);
+      if (relayed) {
+        if (!record(receipt) || observed.transaction.blockNumber < 1n) fail("transaction");
+        const height = observed.transaction.blockNumber - 1n;
+        const previous = block(await read("eth_getBlockByNumber", [`0x${height.toString(16)}`, false]));
+        if (previous.number !== height || (blocks.has(height) && !same(blocks.get(height)!.hash, previous.hash))) fail("canonicality");
+        blocks.set(height, previous);
+        try {
+          if (!await verifyRelay(observed, expected, receipt.logs, previous.hash, anchor.hash, (account, blockHash) =>
+            read("eth_getCode", [account, Object.freeze({ blockHash, requireCanonical: true })]))) fail("transaction");
+        } catch (error) { if (error instanceof Blocked) throw error; fail("transaction"); }
+      }
       observations.push(observed);
     }
     const created: Partial<Record<DeploymentModule, Address>> = {};
@@ -176,7 +193,8 @@ export async function confirmTestnetDeployment(
       }
       if (await view(created.AuctionHouse, "nextAuctionId") !== 1n) fail("state");
     }
-    const nextNonce = BigInt(plan.startingNonce + observations.length);
+    if (context.nonce !== nonce) fail("nonce");
+    const nextNonce = BigInt(nonce);
     if (quantity(await read("eth_getTransactionCount", [plan.roles.deployer, selector]), "nonce") !== nextNonce) fail("nonce");
     // A cached block is only a prior observation. Re-read every receipt block and the anchor before success.
     for (const previous of [...blocks.values(), anchor]) {

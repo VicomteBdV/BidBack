@@ -1,5 +1,6 @@
 import { encodeDeployData, encodeFunctionData, keccak256, type Abi, type Address, type Hex } from "viem";
 import approvedArtifacts from "@/contracts/testnetDeploymentArtifacts.json";
+import { relayEnvelope } from "./testnetDeploymentRelay";
 
 export const deploymentChainId = 84532 as const;
 const modules = ["ParamsController", "NFTVault", "EscrowVault", "DistributionVault", "ReputationAdapter", "AuctionHouse"] as const;
@@ -89,7 +90,7 @@ export function createUnsignedTestnetDeploymentPlan(
   const startingNonce = config.startingNonce;
   const bytecodes = verifiedBytecodes(artifacts);
 
-  function intent(index: number, created: Partial<Record<DeploymentModule, Address>>): UnsignedDeploymentIntent {
+  function intent(index: number, created: Partial<Record<DeploymentModule, Address>>, nonce: number): UnsignedDeploymentIntent {
     let module: DeploymentModule, kind: UnsignedDeploymentIntent["kind"], to: Address | null, data: Hex;
     if (index < 6) {
       module = modules[index]; kind = "create"; to = null;
@@ -105,13 +106,14 @@ export function createUnsignedTestnetDeploymentPlan(
       data = encodeFunctionData({ abi: writeAbi, functionName: kind === "link" ? "setAuctionHouse" : "transferOwnership", args: [argument] });
     }
     return Object.freeze({ stepId: `${index}:${kind}:${module}`, index, module, kind, chainId: deploymentChainId,
-      account: roles.deployer, nonce: startingNonce + index, to, data, value: 0n });
+      account: roles.deployer, nonce, to, data, value: 0n });
   }
 
   function next(context: DeploymentContext, observations: readonly DeploymentObservation[] = []): UnsignedDeploymentIntent | null {
     if (!exactKeys(context, ["chainId", "account", "nonce"]) || context.chainId !== deploymentChainId ||
       !same(context.account, roles.deployer) || !safeNonce(context.nonce) || !Array.isArray(observations) ||
-      observations.length > 15 || context.nonce !== startingNonce + observations.length) fail();
+      observations.length > 15) fail();
+    let nonce = startingNonce;
     const created: Partial<Record<DeploymentModule, Address>> = {};
     const usedAddresses = new Set<string>([roles.deployer.toLowerCase(), roles.finalOwner.toLowerCase(), roles.feeRecipient.toLowerCase()]);
     const usedHashes = new Set<string>();
@@ -119,19 +121,23 @@ export function createUnsignedTestnetDeploymentPlan(
     let priorBlock = -1n, priorIndex = -1, priorBlockHash: Hex | undefined;
     for (let index = 0; index < observations.length; index++) {
       const observed: unknown = observations[index];
-      const expected = intent(index, created);
+      const expected = intent(index, created, nonce);
       if (!exactKeys(observed, ["stepId", "transaction", "receipt"]) || observed.stepId !== expected.stepId ||
         !exactKeys(observed.transaction, transactionKeys) || !exactKeys(observed.receipt, receiptKeys)) fail();
       const tx = observed.transaction, receipt = observed.receipt;
-      if (!hash(tx.hash) || usedHashes.has(tx.hash.toLowerCase()) || !same(tx.from, roles.deployer) ||
-        !target(tx.to, expected.to) || !hex(tx.input) || !same(tx.input, expected.data) || tx.value !== 0n ||
-        tx.nonce !== expected.nonce || tx.chainId !== deploymentChainId || !hash(tx.blockHash) ||
+      if (!hash(tx.hash) || usedHashes.has(tx.hash.toLowerCase()) || !address(tx.from) ||
+        !(tx.to === null || address(tx.to)) || !hex(tx.input) || tx.value !== 0n ||
+        !safeNonce(tx.nonce) || tx.chainId !== deploymentChainId || !hash(tx.blockHash) ||
         !nonnegative(tx.blockNumber) || !safeNonce(tx.transactionIndex) ||
         receipt.status !== "success" || !same(receipt.transactionHash, tx.hash) || !same(receipt.from, tx.from) ||
-        !target(receipt.to, expected.to) || !same(receipt.blockHash, tx.blockHash) || receipt.blockNumber !== tx.blockNumber ||
+        !target(receipt.to, tx.to) || !same(receipt.blockHash, tx.blockHash) || receipt.blockNumber !== tx.blockNumber ||
         receipt.transactionIndex !== tx.transactionIndex || tx.blockNumber < priorBlock ||
         (observedBlocks.has(tx.blockHash.toLowerCase()) && observedBlocks.get(tx.blockHash.toLowerCase()) !== tx.blockNumber) ||
         (tx.blockNumber === priorBlock && (!same(tx.blockHash, priorBlockHash) || tx.transactionIndex <= priorIndex))) fail();
+      if (same(tx.from, roles.deployer)) {
+        if (!target(tx.to, expected.to) || !same(tx.input, expected.data) || tx.nonce !== nonce) fail();
+        nonce++;
+      } else if (!relayEnvelope(tx as DeploymentObservation["transaction"], expected)) fail();
       if (expected.kind === "create") {
         if (!address(receipt.contractAddress) || usedAddresses.has(receipt.contractAddress.toLowerCase())) fail();
         created[expected.module] = receipt.contractAddress;
@@ -141,7 +147,8 @@ export function createUnsignedTestnetDeploymentPlan(
       observedBlocks.set(tx.blockHash.toLowerCase(), tx.blockNumber);
       priorBlock = tx.blockNumber; priorIndex = tx.transactionIndex; priorBlockHash = tx.blockHash;
     }
-    return observations.length === 15 ? null : intent(observations.length, created);
+    if (context.nonce !== nonce) fail();
+    return observations.length === 15 ? null : intent(observations.length, created, nonce);
   }
   return Object.freeze({ chainId: deploymentChainId, roles, startingNonce, operationCount: 15 as const,
     observationScope: "offline-consistency-only; not RPC, canonicality, code or wallet-capability verification" as const, next });
