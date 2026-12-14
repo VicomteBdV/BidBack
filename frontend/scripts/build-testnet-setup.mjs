@@ -12,7 +12,8 @@ export const sourceFiles = Object.freeze([
   "src/setup/DeploymentSetup.tsx", "src/setup/deploymentSession.ts", "src/setup/deploymentDispatch.ts",
   "src/components/WalletButton.tsx", "src/lib/wagmi.ts", "src/lib/chains.ts", "src/lib/walletProvider.ts",
   "src/lib/walletNetwork.ts", "src/lib/useActiveWalletChain.ts", "src/lib/format.ts", "src/lib/testnetDeploymentPlan.ts",
-  "src/lib/testnetDeploymentConfirmation.ts", "src/contracts/testnetDeploymentArtifacts.json", "src/contracts/paramsControllerAbi.ts"
+  "src/lib/testnetDeploymentConfirmation.ts", "src/lib/testnetDeploymentRelay.ts",
+  "src/contracts/testnetDeploymentArtifacts.json", "src/contracts/paramsControllerAbi.ts"
 ]);
 export const publicEnvironment = Object.freeze({ NEXT_PUBLIC_CHAIN_ID: "84532", NEXT_PUBLIC_CHAIN_NAME: "Base Sepolia",
   NEXT_PUBLIC_WALLET_RPC_URL: "https://sepolia.base.org", NEXT_PUBLIC_BLOCK_EXPLORER_URL: "https://sepolia.basescan.org" });

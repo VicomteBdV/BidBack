@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { encodeAbiParameters, encodeFunctionResult, toFunctionSelector, type Address, type Hex } from "viem";
+import { concatHex, encodeAbiParameters, encodeFunctionResult, hashStruct, padHex, parseAbiParameters, toEventSelector, toFunctionSelector, type Address, type Hex } from "viem";
 import artifacts from "@/contracts/testnetDeploymentArtifacts.json";
 import { amountRankParamsControllerAbi } from "@/contracts/paramsControllerAbi";
 import { createUnsignedTestnetDeploymentPlan, type DeploymentObservation } from "./testnetDeploymentPlan";
@@ -81,6 +81,119 @@ function fixture(count: number, equalRoles = false, sameBlock = false) {
   const verify = () => confirmTestnetDeployment(client, config, selected, hashes);
   return { client, request, config, selected, hashes, transactions, receipts, blocks, anchor, state, codes, setAddress, verify, counts };
 }
+
+// Synthetic receipts only. Stub signer recovery and the six external runtime
+// digests, leaving the ABI, signed struct, log, plan and state checks intact.
+const relayMocks = vi.hoisted(() => ({ signer: vi.fn(), runtimes: new Map<string, Hex>() }));
+vi.mock("viem", async importOriginal => {
+  const real = await importOriginal<typeof import("viem")>();
+  return { ...real, recoverTypedDataAddress: relayMocks.signer,
+    keccak256: (value: Hex) => relayMocks.runtimes.get(value) ?? real.keccak256(value) };
+});
+
+function relayFixture(count = 7, indices = [6]) {
+  const f = fixture(count, true);
+  const external: Record<string, Hex> = {
+    "0xdb9b1e94b5b69df7e401ddbede43491141047db3": "0xa6f025f7bb23ddc0e2546eec56400672c3dfac88c12963bfeb2b5e1121aeee4a",
+    "0x63c0c19a282a1b52b07dd5a65b58948a07dae32b": "0x83805f9ac7395294043b10c3b7c1839b7e4582a3e693028c36df84978b09d4e2",
+    "0x04658b29f6b82ed55274221a06fc97d318e25416": "0x3a07a1b31d8f8f29cde4260f88fc5011e003e4bdbd519c8274fc7092d2356468",
+    "0x1046bb45c8d673d4ea75321280db34899413c069": "0x1da353833766081398664c131a50988f6f7190d6a1a974f497607b974705900c",
+    "0xe144b0b2618071b4e56f746313528a669c7e65c5": "0x0acea3889e6bab48774ee99ed9ada1b91875bde5a15976330063e91998e84228",
+    "0x146713078d39ecc1f5338309c28405ccf85abfbb": "0xd695eefffb5a4da6d7db7dbae12d3a85dff43d9b274b1217ad1498d73539dc5e"
+  };
+  const manager = "0xdb9b1e94b5b69df7e401ddbede43491141047db3", sender = addr(55);
+  const enforcers = Object.keys(external).slice(2) as Address[];
+  const owner = f.config.roles.deployer;
+  const userCode = "0xef010063c0c19a282a1b52b07dd5a65b58948a07dae32b";
+  relayMocks.signer.mockResolvedValue(owner);
+  for (const [address, digest] of Object.entries(external)) relayMocks.runtimes.set(`0x01${address.slice(2)}`, digest);
+  const tuple = "(address,address,bytes32,(address,bytes,bytes)[],uint256,bytes)" as const;
+  const one = hash(1);
+  let nonce = 37;
+  for (let i = 0; i < count; i++) {
+    const key = f.hashes[i], tx = f.transactions.get(key)!, receipt = f.receipts.get(key)!;
+    if (!indices.includes(i)) { tx.nonce = q(nonce++); continue; }
+    const target = tx.to as Address, data = tx.input as Hex;
+    const call = concatHex([target, hash(0), data]);
+    const terms = [one, hash(99), concatHex([hash(77), "0x0000000000000000", sender]), call];
+    const caveats = enforcers.map((enforcer, j) => ({ enforcer, terms: terms[j] }));
+    const delegation = { delegate: addr(0xa11), delegator: owner, authority: `0x${"ff".repeat(32)}` as Hex, caveats, salt: BigInt(i) };
+    const id = hashStruct({ types: {
+      Delegation: [{ name: "delegate", type: "address" }, { name: "delegator", type: "address" }, { name: "authority", type: "bytes32" },
+        { name: "caveats", type: "Caveat[]" }, { name: "salt", type: "uint256" }],
+      Caveat: [{ name: "enforcer", type: "address" }, { name: "terms", type: "bytes" }]
+    }, primaryType: "Delegation", data: delegation });
+    const permission = [delegation.delegate, owner, delegation.authority,
+      caveats.map(c => [c.enforcer, c.terms, "0x"] as const), delegation.salt, `0x${"11".repeat(65)}`] as const;
+    const context = encodeAbiParameters(parseAbiParameters(`${tuple}[]`), [[permission]]);
+    const input = concatHex(["0xcef6d209", encodeAbiParameters(parseAbiParameters("bytes[],bytes32[],bytes[]"), [[context], [hash(0)], [call]])]);
+    const log = (index: number, address: Address, topics: Hex[], value: Hex) => ({
+      address, topics, data: value, removed: false, blockHash: tx.blockHash, blockNumber: tx.blockNumber,
+      transactionIndex: tx.transactionIndex, transactionHash: key, logIndex: q(index)
+    });
+    Object.assign(tx, { input, from: sender, to: manager, nonce: q(110 + i) });
+    Object.assign(receipt, { from: sender, to: manager, logs: [
+      log(0, enforcers[0], ["0x449da07f2c06c9d1a6b19d2454ffe749e8cf991d22f686e076a1a4844c5ff370", padHex(manager), padHex(sender), id], concatHex([one, one])),
+      log(1, target, i < 9 ? [toEventSelector("AuctionHouseUpdated(address)"), padHex(created[5])] :
+        [toEventSelector("OwnershipTransferred(address,address)"), padHex(owner), padHex(owner)], "0x"),
+      log(2, manager, ["0x40dadaa36c6c2e3d7317e24757451ffb2d603d875f0ad5e92c5dd156573b1873", padHex(owner), padHex(sender)],
+        encodeAbiParameters(parseAbiParameters(tuple), [permission]))
+    ] });
+  }
+  f.selected.nonce = nonce;
+  const original = f.request.getMockImplementation()!;
+  const overrides = new Map<string, string>();
+  f.request.mockImplementation(async request => {
+    const account = String(request.params[0]);
+    if (request.method === "eth_getTransactionCount") return q(nonce);
+    if (request.method === "eth_getCode" && (account === owner || external[account])) {
+      expect(request.params[1]).toMatchObject({ requireCanonical: true });
+      return overrides.get(account) ?? (account === owner ? userCode : `0x01${account.slice(2)}`);
+    }
+    return original(request);
+  });
+  const tx = f.transactions.get(f.hashes[6])!, receipt = f.receipts.get(f.hashes[6])!;
+  return { ...f, overrides, manager, owner, tx, receipt, logs: receipt.logs as Raw[] };
+}
+
+describe("Base Sepolia single-call relay recovery", () => {
+  it.each([[7, [6], 43], [8, [6], 44], [10, [6, 8, 9], 44], [15, [6,7,8,9,10,11,12,13,14], 43]] as const)(
+    "reconciles an exact mixed prefix of %i calls", async (count, indices, nonce) => {
+      const f = relayFixture(count, [...indices]), result = await f.verify();
+      if (result.status !== "verified") throw Error(result.reason);
+      expect(result.observations[6].transaction.from).toBe(addr(55));
+      expect(result.observations[6].transaction.nonce).toBe(116);
+      expect(result.next?.index ?? null).toBe(count === 15 ? null : count);
+      expect(result.next?.nonce ?? null).toBe(count === 15 ? null : nonce);
+      expect(relayMocks.signer).toHaveBeenCalledTimes(indices.length);
+    });
+  it.each(["wrong-signer","account-code","manager-code","removed","extra-log","wrong-vault","wrong-target",
+    "wrong-log-block","permission","used","sender","value","authorization","nonce","state","batch","extra-byte","call","mode"])(
+    "rejects %s even with successful receipt", async change => {
+      const f = relayFixture();
+      if (change === "wrong-signer") relayMocks.signer.mockResolvedValue(addr(77));
+      if (change === "account-code") f.overrides.set(f.owner, "0x");
+      if (change === "manager-code") f.overrides.set(f.manager, "0x01");
+      if (change === "removed") f.logs[1].removed = true;
+      if (change === "extra-log") f.logs.push(f.logs[1]);
+      if (change === "wrong-vault") f.logs[1].address = created[2];
+      if (change === "wrong-target") (f.logs[1].topics as Hex[])[1] = hash(9);
+      if (change === "wrong-log-block") f.logs[1].blockHash = hash(33);
+      if (change === "permission") f.logs[2].data = "0x";
+      if (change === "used") f.logs[0].data = concatHex([hash(1),hash(2)]);
+      if (change === "sender") f.tx.from = f.receipt.from = addr(90);
+      if (change === "value") f.tx.value = "0x1";
+      if (change === "authorization") f.tx.authorizationList = [];
+      if (change === "nonce") f.selected.nonce++;
+      if (change === "state") f.setAddress(1, "auctionHouse", zero);
+      if (change === "extra-byte") f.tx.input += "00";
+      if (["batch","call","mode"].includes(change)) {
+        const input = String(f.tx.input), start = 10 + 64 * (change === "batch" ? 53 : change === "mode" ? 52 : 56);
+        f.tx.input = input.slice(0, start) + hash(2).slice(2) + input.slice(start + 64);
+      }
+      expectBlocked(await f.verify());
+    });
+});
 
 function expectBlocked(result: Awaited<ReturnType<typeof confirmTestnetDeployment>>) {
   expect(result.status).toBe("blocked"); expect(Object.keys(result).sort()).toEqual(["reason", "status"]); expect(Object.isFrozen(result)).toBe(true);

@@ -37,6 +37,30 @@ function fixture({ walletNonce = "0x25", rpcNonce = "0x25" }: { walletNonce?: un
 }
 beforeEach(() => confirmation.mockReset());
 
+describe("recovery of mined relay calls", () => {
+  it.each(["missing", "different", "same"])("requires the recorded hash (%s)", async mode => {
+    const f = fixture({ rpcNonce: "0x2b" });
+    let journal = f.journal;
+    for (let n = 1; n <= 6; n++) {
+      const creation: Hex = `0x${String(n).padStart(64, "0")}`;
+      journal = updateAttempt(updateAttempt(beginAttempt(journal), "submitted", creation), "confirmed", creation);
+    }
+    const pending = mode === "missing" ? beginAttempt(journal) :
+      updateAttempt(beginAttempt(journal), "submitted", mode === "same" ? hash : `0x${"cd".repeat(32)}`);
+    saveJournal(f.storage, pending);
+    confirmation.mockResolvedValue({ status: "verified", observations: [{ transaction: { from: "0x" + "34".repeat(20) } }] });
+    const verification = verifyDeployment(pending, f.services, mode === "same" ? undefined : hash);
+    if (mode === "same") expect(confirmedHashes((await verification).journal)).toHaveLength(7);
+    else {
+      await expect(verification).rejects.toThrow(/saved transaction hash/);
+      expect(loadJournal(f.storage, f.config)).toEqual(pending);
+    }
+    expect(confirmation.mock.calls[0][2].nonce).toBe(43);
+    expect(f.services.resolveWallet).not.toHaveBeenCalled();
+    expect(f.sends()).toHaveLength(0);
+  });
+});
+
 describe("one explicit setup transaction request", () => {
   it("persists write-ahead before a single zero-value type2 creation and saves its hash", async () => {
     const f = fixture(), result = await requestDeploymentTransaction(f.journal, f.intent, f.services);

@@ -17,7 +17,7 @@ import { DeploymentSetup } from "./DeploymentSetup";
 import { createUnsignedTestnetDeploymentPlan } from "@/lib/testnetDeploymentPlan";
 import { beginAttempt, newJournal, parseSetupConfig, saveJournal, updateAttempt } from "./deploymentSession";
 
-const address = `0x${"12".repeat(20)}` as Address, hash = `0x${"ab".repeat(32)}` as Hex;
+const address = `0x${"ef".repeat(20)}` as Address, hash = `0x${"ab".repeat(32)}` as Hex;
 const config = parseSetupConfig({ version: 1, chainId: 84532, roles: { deployer: address, finalOwner: address, feeRecipient: address } });
 const journal = () => newJournal(config, 37, { number: "0x10", hash });
 const intent = () => createUnsignedTestnetDeploymentPlan({ chainId: 84532, roles: config.roles, startingNonce: 37 }).next({ chainId: 84532, account: address, nonce: 37 })!;
@@ -29,7 +29,7 @@ beforeEach(() => {
   mocks.account = { address: undefined, isConnected: false, connector: undefined };
   for (const mock of [mocks.check, mocks.initialize, mocks.verify, mocks.quote, mocks.request, mocks.readRpc, mocks.provider, mocks.getAccount]) mock.mockReset();
   mocks.initialize.mockResolvedValue(journal());
-  mocks.verify.mockResolvedValue({ journal: journal(), result: { status: "verified", next: intent(), anchor: { number: 16n, hash } } });
+  mocks.verify.mockResolvedValue({ journal: journal(), result: { status: "verified", next: intent(), observations: [], anchor: { number: 16n, hash } } });
   mocks.quote.mockResolvedValue({ gas: 120000n, maxFeePerGas: 21n, maxPriorityFeePerGas: 1n, maxExecutionFeeWei: 2520000n });
   mocks.request.mockResolvedValue({ journal: updateAttempt(beginAttempt(journal()), "submitted", hash), status: "submitted", hash, message: "Submitted. Verify before continuing." });
 });
@@ -56,7 +56,85 @@ describe("isolated setup screen", () => {
     fireEvent.click(send); fireEvent.click(send);
     await waitFor(() => expect(mocks.request).toHaveBeenCalledTimes(1));
     await screen.findByRole("heading", { name: "Transaction awaiting verification" });
+    expect(screen.getByRole("link", { name: /Base Sepolia explorer/ })).toHaveAttribute("href", `https://sepolia.basescan.org/tx/${hash}`);
     expect(screen.queryByRole("button", { name: "Review this transaction in MetaMask" })).not.toBeInTheDocument();
+  });
+  it("verifies a pending relay without a wallet and preserves the submitted hash and verified nonce", async () => {
+    let six = journal();
+    for (let n = 1; n <= 6; n++) six = updateAttempt(beginAttempt(six), "confirmed", `0x${String(n).repeat(64)}`);
+    const submitted = updateAttempt(beginAttempt(six), "submitted", hash);
+    const seven = updateAttempt(submitted, "confirmed", hash);
+    const observations = seven.attempts.map(({ index, hash }) => ({ transaction: { hash, from: index === 6 ? `0x${"34".repeat(20)}` : address } }));
+    saveJournal(window.localStorage, submitted);
+    mocks.verify.mockResolvedValueOnce({ journal: seven, result: { status: "verified", observations,
+      next: { ...intent(), index: 7, kind: "link", nonce: 43 } } });
+    render(<DeploymentSetup />);
+    const oldLink = await screen.findByRole("link", { name: /Base Sepolia explorer/ });
+    expect(oldLink).toHaveAttribute("href", `https://sepolia.basescan.org/tx/${hash}`);
+    expect(mocks.verify).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Verify pending transaction" }));
+    const notice = await screen.findByText(/Operation 7\/15 confirmed through a relay/);
+    expect(notice).toHaveTextContent(/Do not resend.*nonce may stay the same/);
+    expect(screen.getByText("43")).toBeVisible();
+    expect(mocks.verify.mock.calls[0][2]).toBeUndefined();
+    expect(screen.getByRole("link", { name: /Base Sepolia explorer/ })).toHaveAttribute("href", `https://sepolia.basescan.org/tx/${hash}`);
+    expect(screen.getByRole("button", { name: /Review this transaction/ })).toBeDisabled();
+    expect(mocks.request).not.toHaveBeenCalled(); expect(mocks.provider).not.toHaveBeenCalled();
+  });
+  it("replaces the explorer link after explicit recovery of a direct transaction", async () => {
+    const submitted = updateAttempt(beginAttempt(journal()), "submitted", hash);
+    const recovered = `0x${"cd".repeat(32)}` as Hex;
+    saveJournal(window.localStorage, submitted);
+    mocks.verify.mockResolvedValueOnce({ journal: updateAttempt(submitted, "confirmed", recovered),
+      result: { status: "verified", observations: [{ transaction: { hash: recovered, from: address } }],
+        next: { ...intent(), index: 1, nonce: 38 } } });
+    render(<DeploymentSetup />);
+    const oldLink = await screen.findByRole("link", { name: /Base Sepolia explorer/ });
+    expect(oldLink).toHaveAttribute("href", `https://sepolia.basescan.org/tx/${hash}`);
+    fireEvent.change(screen.getByLabelText("Recovery transaction hash"), { target: { value: recovered } });
+    fireEvent.click(screen.getByRole("button", { name: /Verify recovery hash/ }));
+    await screen.findByText(/Verified at the observed block/);
+    expect(mocks.verify.mock.calls[0][2]).toBe(recovered);
+    expect(oldLink).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /Base Sepolia explorer/ })).toHaveAttribute("href", `https://sepolia.basescan.org/tx/${recovered}`);
+    expect(screen.getByRole("button", { name: /Review this transaction/ })).toBeDisabled();
+    expect(mocks.request).not.toHaveBeenCalled(); expect(mocks.provider).not.toHaveBeenCalled();
+  });
+  it("restores the latest confirmed link and removes it when the configuration changes", async () => {
+    const confirmed = updateAttempt(beginAttempt(journal()), "confirmed", hash);
+    saveJournal(window.localStorage, confirmed);
+    render(<DeploymentSetup />);
+    const link = await screen.findByRole("link", { name: /Base Sepolia explorer/ });
+    expect(link).toHaveAttribute("href", `https://sepolia.basescan.org/tx/${hash}`);
+    act(() => { window.history.replaceState(null, "", fragment(`0x${"34".repeat(20)}`)); window.dispatchEvent(new HashChangeEvent("hashchange")); });
+    expect(screen.queryByRole("link", { name: /Base Sepolia explorer/ })).not.toBeInTheDocument();
+    expect(mocks.verify).not.toHaveBeenCalled();
+  });
+  it("does not label a case-only sender difference as a relay", async () => {
+    const confirmed = updateAttempt(beginAttempt(journal()), "confirmed", hash);
+    saveJournal(window.localStorage, confirmed);
+    mocks.verify.mockResolvedValueOnce({ journal: confirmed, result: { status: "verified",
+      observations: [{ transaction: { hash, from: `0x${"EF".repeat(20)}` } }], next: { ...intent(), index: 1 } } });
+    render(<DeploymentSetup />);
+    fireEvent.click(await screen.findByRole("button", { name: /Verify checkpoint/ }));
+    await screen.findByText(/Verified at the observed block/);
+    expect(screen.queryByText(/confirmed through a relay/)).not.toBeInTheDocument();
+    expect(mocks.request).not.toHaveBeenCalled();
+  });
+  it("retains a returned hash if storage contains only the write-ahead attempt", async () => {
+    connect(); saveJournal(window.localStorage, journal());
+    const written = beginAttempt(journal());
+    mocks.request.mockResolvedValueOnce({ journal: written, hash, status: "unknown", message: "Recover the transaction." });
+    render(<DeploymentSetup />);
+    fireEvent.click(await screen.findByRole("checkbox"));
+    fireEvent.click(screen.getByRole("button", { name: /Verify checkpoint/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /Review this transaction/ }));
+    await screen.findByRole("heading", { name: "Unresolved transaction attempt" });
+    saveJournal(window.localStorage, written);
+    fireEvent.click(screen.getByRole("button", { name: /Reload saved checkpoint/ }));
+    expect(screen.getByText(hash)).toBeVisible();
+    expect(screen.getByRole("link", { name: /Base Sepolia explorer/ })).toHaveAttribute("href", `https://sepolia.basescan.org/tx/${hash}`);
+    expect(mocks.request).toHaveBeenCalledTimes(1);
   });
   it.each([true, false])("checks the wallet only on demand and clears the quote (success: %s)", async success => {
     connect(); saveJournal(window.localStorage, journal());

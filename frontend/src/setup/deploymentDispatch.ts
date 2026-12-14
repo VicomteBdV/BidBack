@@ -77,9 +77,13 @@ export async function initializeDeployment(providedConfig: SetupConfig, services
   });
 }
 async function verification(journal: DeploymentJournal, rpc: SetupRpc, hashes = confirmedHashes(journal)): Promise<DeploymentConfirmationResult> {
+  // Only direct transactions consume a deployer nonce. Reconcile this independent
+  // reading with the proven direct prefix, the canonical anchor and a fresh pending read.
+  const nonce = hashes.length <= 6 ? journal.startingNonce + hashes.length :
+    Number(await readQuantity(rpc, "Base RPC", "eth_getTransactionCount", [journal.config.roles.deployer, "pending"]));
   return confirmTestnetDeployment(rpc as DeploymentReadClient,
     { chainId: journal.config.chainId, roles: journal.config.roles, startingNonce: journal.startingNonce },
-    { chainId: journal.config.chainId, account: journal.config.roles.deployer, nonce: journal.startingNonce + hashes.length }, hashes);
+    { chainId: journal.config.chainId, account: journal.config.roles.deployer, nonce }, hashes);
 }
 /** Reading or recovering a checkpoint cannot connect a wallet or request a signature. */
 export async function verifyDeployment(providedJournal: DeploymentJournal, services: Pick<DeploymentServices, "rpc" | "storage" | "lock">, recoveryHash?: string) {
@@ -94,6 +98,11 @@ export async function verifyDeployment(providedJournal: DeploymentJournal, servi
     const hashes = attempt ? [...confirmedHashes(journal), candidate as Hex] : confirmedHashes(journal);
     const result = await verification(journal, services.rpc, hashes);
     if (result.status !== "verified") throw new Error(`Verification is blocked (${result.reason}). Wait or recover the exact transaction; verification never resends it.`);
+    const last = result.observations.at(-1);
+    if (attempt && last && last.transaction.from.toLowerCase() !== journal.config.roles.deployer.toLowerCase() &&
+        (!attempt.hash || candidate?.toLowerCase() !== attempt.hash.toLowerCase())) {
+      throw new Error("A relayed operation must match the saved transaction hash. Keep the existing checkpoint.");
+    }
     assertCurrentJournal(services.storage, journal);
     const nextJournal = attempt ? updateAttempt(journal, "confirmed", candidate as Hex) : journal;
     if (attempt) saveJournal(services.storage, nextJournal);
