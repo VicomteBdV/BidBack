@@ -29,7 +29,7 @@ Preserve the economic and security invariants in `AGENTS.md`: premium-funded con
 5. Obtain independent Security review for sensitive changes. Route corrections to the domain owner. QA / Release independently checks the final diff, acceptance and validation evidence; required checks must be green before commit.
 6. When authorized, the Lead stages exact paths, commits, pushes the named branch and creates a draft PR containing the plan/package, reviews and evidence. Inspect CI for that HEAD and its tested base; do not substitute a stale run.
 7. QA returns `PASS` or `FAIL` for the inspected scope and revision, considering Security findings where required. The Lead consolidates corrections into one task/package on the same branch/PR and obtains review of the changed revision.
-8. After required CI is green, independent review passes and no blocker remains, the Lead asks the user for final explicit merge authorization naming the PR and HEAD.
+8. Record the PR and HEAD, verify the current base, green required CI, independent PASS and absence of blockers, then apply the authorization rule under Before merge below.
 9. Perform only the authorized merge and follow-up operations, verify integration, synchronize `main`, and clean up branches only with the required authorization.
 
 The normal flow is **User → Technical Lead → necessary specialists → Security review when relevant → QA / Release → consolidated result**. The Lead owns orchestration and delivery, but cannot relabel its own implementation assessment as independent review. The GitHub PR remains the handoff artifact and shared state; GitHub CI remains the deterministic gate for checks it actually covers.
@@ -240,14 +240,14 @@ A new commit after `PASS` requires review of the additional changes and updated 
 
 A user request or package may authorize named branch creation, bounded edits, exact staging, commit, push of that branch and draft PR creation together. Record the permitted operations in the plan; absent authorization, do not perform them. Require applicable validations to be green before commit, including the Foundry/frontend suite and diff checks in the release-verification skill. A missing or failed required check blocks commit: future CI is not a substitute for missing pre-commit evidence. After publication, inspect CI for the actual HEAD/base before considering merge. Do not ask the user to repeat reliable existing evidence for the same revision and configuration.
 
-Standard authorization never covers merge into `main`, deployment, public transactions, out-of-scope changes, bypassing red CI, force-push, or branch deletion. Sensitive operations need distinct explicit authorization. Never rewrite history, force-push, or delete branches unless the user explicitly requests that exact operation.
+The standing mandate in [AGENTS.md](../AGENTS.md) covers the named routine operations and gated PR merges only. Follow [Engineering continuity](ENGINEERING_CONTINUITY.md). It excludes direct writes to main, deployment, public transactions, out-of-scope changes, bypassing red CI, force-push and branch deletion. Sensitive operations need distinct explicit authorization. Never rewrite history, force-push, or delete branches unless the user explicitly requests that exact operation.
 
 Before merge:
 
 1. confirm required CI is green for the relevant revision and configuration;
 2. confirm independent review `PASS` covers the current HEAD and reviewed changes, current base compatibility is established, and no blocker remains;
-3. the Lead requests the user's final explicit authorization naming the PR and HEAD;
-4. execute the merge only if authorized and those conditions still hold; a changed HEAD needs renewed final merge authorization.
+3. record the standing authority for routine changes, or the user's explicit PR and HEAD authorization for exceptions listed in AGENTS.md;
+4. merge only the verified HEAD while these conditions hold. A new HEAD requires renewed checks, review of the delta and a new authorization assessment, including renewed explicit approval for exceptions.
 
 `PASS` is a review verdict, never merge authorization. Deployment and public transactions are not authorized by a merge approval.
 
@@ -298,6 +298,8 @@ If Git delivery is not authorized, report the local result and its limits. Do no
 ## Documentary Migration Transition
 
 The multi-agent migration explicitly changes two procedural defaults at the user's request: primary Codex now serves as Technical Lead instead of requiring an external ChatGPT Orchestrator for every lot, and required validations must pass before commit instead of allowing publication to obtain missing local evidence. Independent review, explicit sensitive decisions, precise Git permissions and final merge authorization remain. This records a workflow change, not a product, economic or readiness decision. The migration itself follows its original user authorization; new rules do not retroactively expand its permissions.
+
+On 22 December 2026 the Product Owner delegated routine merges after review and checks. This changes who clears the final routine step. The previous migration record above describes its own period. Sensitive approvals, restricted packages, Product decisions and all evidence gates remain in force.
 
 Historical scope: the following restrictions applied only to the earlier migration, integrated at commit `d4a5c95`. They do not define permissions for later lots, which require their own applicable authorization.
 

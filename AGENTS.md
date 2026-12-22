@@ -29,6 +29,14 @@ Keep the MVP modular: `AuctionHouse`, `EscrowVault`, `NFTVault`, `DistributionVa
 - Production ownership must use approved multisig/timelock governance, not an EOA.
 - All frontend user-facing text must be in English.
 
+## Engineering continuity
+
+GitHub (VicomteBdV/BidBack) is the authoritative source for application code, technical documentation and versionable configuration. Keep restricted evidence and research in the verified private archive. Local checkouts, Codespaces and Render are working or delivery environments. Follow [Engineering continuity](docs/ENGINEERING_CONTINUITY.md) before each change and at handoff. Fetch and compare first, preserve divergent work, and publish reviewed, reproducible increments promptly. Never leave essential work solely on one device.
+
+The Lead owns routine technical decisions and Git operations. The Product Owner's standing mandate covers scoped branch creation, exact staging, coherent commits, non-forced branch pushes, draft PRs and routine PR merges after all gates below. Name the operations and paths in the plan. A narrower current instruction takes precedence.
+
+Escalate product or strategic impact, added cost, significant data or production risk, destructive or hard-to-reverse actions, substantive changes to prior decisions or instructions, and genuine unresolved choices. Keep all existing sensitive checkpoints. Do not request repeated approval for routine work within the mandate.
+
 ## Environment
 
 - The canonical execution repository is `/workspaces/BidBack`.
@@ -45,7 +53,7 @@ Keep the MVP modular: `AuctionHouse`, `EscrowVault`, `NFTVault`, `DistributionVa
 5. Independent Security review is required for sensitive changes. QA / Release independently checks acceptance, scope and validation evidence. Reviewers stay read-only, never correct and approve their own patch, and send fixes to the domain owner. Verify effective permissions; role defaults do not override all runtime settings. Detailed procedures live in [project skills](.agents/skills/), not in this constitution.
 6. Inspect the complete diff and require applicable validations to be green before commit. Use existing CI for checks it reliably covers at the relevant revision/configuration; missing required evidence blocks completion. QA may ask the Lead to execute tests/builds that generate files, then independently inspect their outputs. Frontend UX/UI quality, including relevant visual and recovery states, is an acceptance requirement from the start; a build alone does not prove it.
 7. If authorized, deliver through a GitHub PR containing scope, actual diff and validation evidence. QA returns `PASS` or `FAIL` for the examined HEAD/base (or identified pre-commit diff); include Security findings when applicable. The Lead consolidates failures into one correction task/package on the same branch/PR. Missing blocking evidence prevents `PASS`; the Lead's implementation summary never substitutes for independent review.
-8. A new commit requires review of additional changes and updated CI evidence; a changed base requires a new merge-compatibility check. After required CI is green, independent review passes and blockers are cleared, the Lead requests the user's final explicit merge authorization naming the PR and HEAD. `PASS` never authorizes merge. Important product and architecture decisions remain with the user.
+8. A new commit requires review of additional changes and updated CI evidence. A changed base requires a new merge-compatibility check. Record the PR, HEAD, base, green required CI, independent PASS and resolution of blockers. Recheck them at merge. Apply the standing mandate only to routine changes. For exceptions obtain explicit authorization for the affected PR and HEAD. A PASS alone never authorizes merge. Important product and architecture decisions remain with the user.
 
 A workflow migration never grants itself the permissions it documents. Its existing lot restrictions remain binding until integration.
 
@@ -56,7 +64,7 @@ No agent may receive or retrieve private keys, seed phrases or production secret
 - Modify only necessary, approved files. Preserve unrelated user changes.
 - Do not change contracts, CI, dependencies, or manifests implicitly. Reuse existing helpers.
 - Git permissions must name each authorized operation: named branch creation, exact staging, commit, push of that branch, and draft PR creation. They may be grouped in one package; no separate approval request is required for each already authorized operation.
-- Standard authorization never includes merge into `main`, deployment, public transactions, out-of-scope changes, bypassing red CI, force-push, or branch deletion. Sensitive operations need distinct explicit authorization; scope changes require new approval.
+- The standing mandate permits only gated PR merges into `main` and excludes direct writes, deployment, public transactions, out-of-scope changes, bypassing red CI, force-push, or branch deletion. Sensitive operations need distinct explicit authorization; scope changes require new approval.
 - Never use a public-chain key or send a public transaction unless explicitly requested.
 - Prefer compact `git status --short` and `git --no-pager` output when Git commands are permitted.
 - Avoid fragile multiline PowerShell commands.
@@ -66,7 +74,7 @@ No agent may receive or retrieve private keys, seed phrases or production secret
 
 Do not commit `broadcast/`, `cache/`, `out/`, `.next/`, `node_modules/`, secrets, or generated local deployment data for chain `31337` under the current policy.
 
-Work observed `main` with `protected=false` and no configured ruleset on 9 September 2026. This is a dated observation, not a permanent property or a fresh GitHub verification by Codex. GitHub protection changes are outside this documentary migration; procedural merge approval remains mandatory.
+Work observed `main` with `protected=false` and no configured ruleset on 9 September 2026. This is a dated observation, not a permanent property or a fresh GitHub verification by Codex. Verify current protections and enforce the PR gates even when platform rules are absent.
 
 ## Completion Report
 
