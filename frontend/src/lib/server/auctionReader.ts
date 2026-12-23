@@ -63,6 +63,7 @@ type ReadAllAuctionsOptions = {
 type ReadAuctionsByIdsOptions = {
   client?: PublicClient;
   deployment?: DeploymentFile;
+  snapshot?: { number: bigint; timestamp: bigint };
   includeNftMetadata?: boolean;
   includeSettlementReadiness?: boolean;
 };
@@ -82,6 +83,7 @@ type AuctionDiscoveryResult = {
 
 const DEFAULT_AUCTION_LIST_LIMIT = 25;
 const MAX_AUCTION_LIST_LIMIT = 100;
+const BASE_SEPOLIA_LOG_WINDOW = 200n;
 
 export class AuctionNotFoundError extends Error {
   constructor(auctionId: string) {
@@ -537,26 +539,41 @@ function fallbackAuctionIdsFromNextId(nextAuctionId: bigint, limit: number) {
 async function discoverAuctionIds({
   client,
   deployment,
+  head,
   nextAuctionId,
   limit,
   requestedLimit
 }: {
   client: PublicClient;
   deployment: DeploymentFile;
+  head?: bigint;
   nextAuctionId: bigint;
   limit: number;
   requestedLimit: number;
 }): Promise<AuctionDiscoveryResult> {
+  function fallback(warning: string, ids = fallbackAuctionIdsFromNextId(nextAuctionId, limit)): AuctionDiscoveryResult {
+    return { ids, discovery: { strategy: "nextAuctionIdFallback", limit, requestedLimit, warning } };
+  }
+
   try {
     const logs = (await client.getContractEvents({
       address: deployment.contracts.auctionHouse,
       abi: auctionHouseAbi,
       eventName: "AuctionCreated",
-      fromBlock: 0n,
-      toBlock: "latest"
+      fromBlock: head !== undefined && head >= BASE_SEPOLIA_LOG_WINDOW ? head - BASE_SEPOLIA_LOG_WINDOW + 1n : 0n,
+      toBlock: head ?? "latest"
     })) as unknown as AuctionCreatedLog[];
 
     const ids = normalizeAuctionCreatedLogs(logs, nextAuctionId, limit);
+
+    // AuctionHouse assigns consecutive IDs. Recent logs can omit older auctions
+    // even when the RPC returns a non-empty result.
+    if (head !== undefined && ids.length > 0) {
+      const expected = fallbackAuctionIdsFromNextId(nextAuctionId, limit);
+      if (expected.some((id, index) => ids[index] !== id)) {
+        return fallback("Recent events covered only part of the list. Loaded the latest auction IDs from the contract.", expected);
+      }
+    }
 
     if (ids.length > 0 || nextAuctionId <= 1n) {
       return {
@@ -569,25 +586,9 @@ async function discoverAuctionIds({
       };
     }
 
-    return {
-      ids: fallbackAuctionIdsFromNextId(nextAuctionId, limit),
-      discovery: {
-        strategy: "nextAuctionIdFallback",
-        limit,
-        requestedLimit,
-        warning: "No AuctionCreated logs were returned; used bounded nextAuctionId fallback."
-      }
-    };
+    return fallback("No AuctionCreated logs were returned; used bounded nextAuctionId fallback.");
   } catch {
-    return {
-      ids: fallbackAuctionIdsFromNextId(nextAuctionId, limit),
-      discovery: {
-        strategy: "nextAuctionIdFallback",
-        limit,
-        requestedLimit,
-        warning: "AuctionCreated event scan failed; used bounded nextAuctionId fallback."
-      }
-    };
+    return fallback("AuctionCreated event scan failed; used bounded nextAuctionId fallback.");
   }
 }
 
@@ -983,7 +984,7 @@ export async function readAuctionsByIds(auctionIds: bigint[], options: ReadAucti
   const deployment = options.deployment ?? (await readTargetDeployment());
   const client = options.client ?? createTargetPublicClient();
 
-  const latestBlock = await client.getBlock({ blockTag: "latest" });
+  const latestBlock = options.snapshot ?? await client.getBlock({ blockTag: "latest" });
   const rawAuctions = await Promise.all(
     auctionIds.map(async (auctionId) => ({
       auctionId,
@@ -1025,15 +1026,23 @@ export async function readAllAuctions(options: ReadAllAuctionsOptions = {}): Pro
   const requestedLimit = options.limit === undefined || options.limit === null || options.limit === "" ? DEFAULT_AUCTION_LIST_LIMIT : Number(options.limit);
   const limit = normalizeAuctionListLimit(options.limit);
 
+  // Keep the Base Sepolia counter, inclusive log window and rows at one height.
+  let snapshot: ReadAuctionsByIdsOptions["snapshot"];
+  if (deployment.chainId === 84532) {
+    snapshot = await client.getBlock({ blockTag: "latest" });
+    if (typeof snapshot?.number !== "bigint" || snapshot.number < 0n) throw new Error("Missing auction list block");
+  }
   const nextAuctionId = await client.readContract({
     address: deployment.contracts.auctionHouse,
     abi: auctionHouseAbi,
+    ...(snapshot && { blockNumber: snapshot.number }),
     functionName: "nextAuctionId"
   });
 
   const discoveryResult = await discoverAuctionIds({
     client,
     deployment,
+    head: snapshot?.number,
     nextAuctionId,
     limit,
     requestedLimit: Number.isFinite(requestedLimit) ? requestedLimit : DEFAULT_AUCTION_LIST_LIMIT
@@ -1042,6 +1051,7 @@ export async function readAllAuctions(options: ReadAllAuctionsOptions = {}): Pro
   const auctions = await readAuctionsByIds(discoveryResult.ids, {
     client,
     deployment,
+    snapshot,
     includeNftMetadata: true,
     includeSettlementReadiness: true
   });
