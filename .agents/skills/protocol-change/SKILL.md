@@ -1,6 +1,6 @@
 ---
 name: protocol-change
-description: Implement an authorized BidBack contract or protocol behavior change with economic invariants, focused regression evidence, and independent security review.
+description: Implement approved BidBack Solidity changes with invariant tests and independent review. Excludes analysis-only requests.
 ---
 
 # Protocol change
@@ -48,4 +48,4 @@ claim availability during pause. Do not infer production governance approval.
   implementer cannot approve their own change as its independent reviewer.
 - Deliver actual diff, commands/results, examined revision, invariant impacts,
   remaining risks, and documentation changes. Follow
-  [release verification](../release-verification/SKILL.md) for the final check gate.
+  [release verification](../release-verification/SKILL.md#precommit-evidence-gate) for the final check gate.

@@ -1,12 +1,12 @@
 ---
 name: release-verification
-description: Independently verify a BidBack change before commit or delivery using its actual diff, required green checks, scope compliance, and revision-specific evidence.
+description: Independent BidBack QA verdict before commit or delivery. Excludes focused test diagnosis during iteration.
 ---
 
 # Release verification
 
 Use the Lead's assignment, [repository rules](../../../AGENTS.md), and
-[workflow](../../../docs/CODEX_WORKFLOW.md). An explicit execution package limits
+[review procedure](../../../docs/CODEX_WORKFLOW.md#independent-review-and-corrections). An explicit execution package limits
 scope and operations. This skill authorizes no Git mutation, merge, deployment,
 public transaction, parameter change, or readiness advancement.
 QA reviews independently; an implementer cannot approve their own work as QA.
@@ -42,10 +42,12 @@ new changes and refreshed evidence after edits; changed bases need compatibility
 
 ## Coverage beyond CI
 
-Current CI covers Foundry, frontend Vitest, typecheck and build. Vitest includes
-`src/**/*.test.{ts,tsx}` only. Relevant `.mjs` suites and Python economics tests
-need separate evidence; consult [testnet readiness](../../../docs/TESTNET_READINESS.md)
-and [economic analysis](../economic-analysis/SKILL.md) for commands and limits.
+Check the [workflow](../../../.github/workflows/ci.yml) and [Vitest selection](../../../frontend/vitest.config.ts)
+for actual coverage. The deployment validator runs under Vitest. Node suites in
+`frontend/scripts/` and Python economics tests run separately. From the root use
+`node --test frontend/scripts/<name>.test.mjs` for the relevant Node suites.
+For testnet limits see [testnet readiness](../../../docs/TESTNET_READINESS.md).
+For Python checks see [economic analysis](../economic-analysis/SKILL.md#reproduce-relevant-evidence).
 Standalone verifier/collector tests use mocks and do not establish live wallet or
 RPC behavior. Deployment validation needs a manifest; on-chain verification needs
 an authorized RPC. Local lifecycle smoke deploys and transacts on Anvil, so its

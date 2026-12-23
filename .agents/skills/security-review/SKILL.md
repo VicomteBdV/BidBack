@@ -1,6 +1,6 @@
 ---
 name: security-review
-description: Independently review BidBack custody, accounting, permissions, wallet boundaries, or security-sensitive changes and report reproducible findings without editing code.
+description: Read-only independent review of BidBack security, custody, accounting, permissions or wallet trust boundaries. No fixes.
 ---
 
 # Security review
@@ -28,9 +28,9 @@ with concrete impact rather than speculative checklists.
   receipt versus display refresh, local-route guards, server metadata fetching,
   and private/public environment separation when relevant to the change.
 
-Read the [economic specification](../../../docs/ECONOMIC_MODEL_V1_SPEC.md)
-for funding invariants and [testnet limits](../../../docs/TESTNET_READINESS.md)
-when interpreting deployment or wallet evidence. Do not reopen economic choices.
+For funding questions read the [economic specification](../../../docs/ECONOMIC_MODEL_V1_SPEC.md).
+For wallet or deployment evidence read [testnet limits](../../../docs/TESTNET_READINESS.md).
+Do not reopen economic choices.
 
 ## Verify evidence without taking ownership of fixes
 
