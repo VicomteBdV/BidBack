@@ -81,7 +81,8 @@ function createReaderClient({
     if (logsError) throw logsError;
     return logs ?? [];
   });
-  const getBlock = vi.fn(async () => ({ timestamp: blockTimestamp, number: 42n }));
+  const getBlock = vi.fn(async (): Promise<{ timestamp: bigint; number: bigint | null }> =>
+    ({ timestamp: blockTimestamp, number: 42n }));
 
   return {
     client: {
@@ -94,6 +95,81 @@ function createReaderClient({
     getBlock
   };
 }
+
+describe("Base Sepolia auction discovery", () => {
+  const deployment = { ...localDeploymentFixture, chainId: 84532 };
+
+  it("uses the last 200 blocks inclusively when the normalized newest window is complete", async () => {
+    const { client, getBlock, getContractEvents, readContract } = createReaderClient({
+      nextAuctionId: 101n,
+      logs: [auctionCreatedLog(99n, 801n), auctionCreatedLog(100n, 1000n), auctionCreatedLog(100n, 1000n)]
+    });
+    getBlock.mockResolvedValue({ number: 1000n, timestamp: 1_780_000_100n });
+    const payload = await readAllAuctions({ deployment, client, limit: 2 });
+    expect(getBlock).toHaveBeenCalledTimes(1);
+    expect(getBlock).toHaveBeenCalledWith({ blockTag: "latest" });
+    expect(readContract).toHaveBeenCalledWith(expect.objectContaining({ functionName: "nextAuctionId", blockNumber: 1000n }));
+    for (const id of [100n, 99n]) {
+      expect(readContract).toHaveBeenCalledWith(expect.objectContaining({ functionName: "getAuction", args: [id], blockNumber: 1000n }));
+    }
+    expect(getContractEvents).toHaveBeenCalledTimes(1);
+    expect(getContractEvents).toHaveBeenCalledWith(expect.objectContaining({
+      address: deployment.contracts.auctionHouse, eventName: "AuctionCreated", fromBlock: 801n, toBlock: 1000n
+    }));
+    expect(payload.discovery.strategy).toBe("events");
+    expect(payload.discovery.warning).toBeUndefined();
+    expect(payload.auctions.map(a => a.auctionId)).toEqual(["100", "99"]);
+  });
+
+  it.each([
+    { reason: "empty", ids: [] },
+    { reason: "partial", ids: [100n] },
+    { reason: "internal gap", ids: [100n, 98n] },
+    { reason: "missing newest", ids: [99n, 98n] }
+  ])("falls back to exactly the requested newest IDs for $reason logs", async ({ ids }) => {
+    const { client, getContractEvents, readContract } = createReaderClient({
+      nextAuctionId: 101n, logs: ids.map((id, i) => auctionCreatedLog(id, 42n - BigInt(i)))
+    });
+    const payload = await readAllAuctions({ deployment, client, limit: 2 });
+    expect(getContractEvents).toHaveBeenCalledWith(expect.objectContaining({ fromBlock: 0n, toBlock: 42n }));
+    expect(payload.discovery).toMatchObject({ strategy: "nextAuctionIdFallback", limit: 2 });
+    expect(payload.discovery.warning).toMatch(/\S/);
+    expect(payload.auctions.map(a => a.auctionId)).toEqual(["100", "99"]);
+    expect(readContract.mock.calls.filter(([r]) => (r as { functionName: string }).functionName === "getAuction")).toHaveLength(2);
+  });
+
+  it("keeps the bounded list when the RPC rejects the scan", async () => {
+    const { client, getContractEvents } = createReaderClient({ nextAuctionId: 101n, logsError: new Error("RPC unavailable") });
+    const payload = await readAllAuctions({ deployment, client, limit: 2 });
+    expect(getContractEvents).toHaveBeenCalledTimes(1);
+    expect(payload.discovery.strategy).toBe("nextAuctionIdFallback");
+    expect(payload.auctions.map(a => a.auctionId)).toEqual(["100", "99"]);
+    expect(payload.auctions.every(a => a.readBlockNumber === "42")).toBe(true);
+  });
+
+  it("never issues an unbounded query when the head number is missing", async () => {
+    const { client, getBlock, getContractEvents } = createReaderClient({ nextAuctionId: 2n });
+    getBlock.mockResolvedValue({ number: null, timestamp: 1_780_000_100n });
+    await expect(readAllAuctions({ deployment, client })).rejects.toThrow("Missing auction list block");
+    expect(getContractEvents).not.toHaveBeenCalled();
+  });
+
+  it("reports an empty marketplace without a fallback warning", async () => {
+    const { client } = createReaderClient({ nextAuctionId: 1n, logs: [] });
+    const payload = await readAllAuctions({ deployment, client, limit: 2 });
+    expect(payload.discovery.strategy).toBe("events");
+    expect(payload.discovery.warning).toBeUndefined();
+    expect(payload.auctions).toEqual([]);
+  });
+
+  it("leaves other chains' full-range event discovery unchanged", async () => {
+    const { client, getContractEvents } = createReaderClient({ nextAuctionId: 4n, logs: [auctionCreatedLog(1n, 10n)] });
+    const payload = await readAllAuctions({ deployment: { ...deployment, chainId: 11155111 }, client, limit: 2 });
+    expect(getContractEvents).toHaveBeenCalledWith(expect.objectContaining({ fromBlock: 0n, toBlock: "latest" }));
+    expect(payload.discovery.strategy).toBe("events");
+    expect(payload.auctions.map(a => a.auctionId)).toEqual(["1"]);
+  });
+});
 
 describe("auctionReader auction discovery", () => {
   it("discovers auctions from AuctionCreated events newest-first", async () => {

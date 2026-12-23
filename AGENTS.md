@@ -1,6 +1,8 @@
 # BidBack agent instructions
 
-Use the relevant [workflow section](docs/CODEX_WORKFLOW.md) and [skill](.agents/skills/) for the task. Keep decisions, code and dated evidence distinct. Report substantive conflicts to the user before affected work. Never silently change product behavior or advance readiness.
+Read only the [workflow sections](docs/CODEX_WORKFLOW.md), [skills](.agents/skills/) and source excerpts needed for the task. Keep decisions, code and dated evidence distinct. Report substantive conflicts to the user before affected work. Never silently change product behavior or advance readiness.
+
+Prefer one coherent workstream per Codex conversation. Consider a fresh conversation at completion, a major scope change, high context use or when resuming a long thread after an extended break. If usage is visible, plan ahead around 75%, without interrupting work mid-step. When switching, secure a safe checkpoint, update existing project files with only the missing state (including unmerged work, checks, blockers and next action) and offer a short restart prompt. Preserve all approval and verification gates.
 
 Consult [product status](docs/PRODUCT_STATUS.md) for evidence, [roadmap](docs/ROADMAP.md) for gates, [architecture](docs/ARCHITECTURE_DECISIONS.md) for choices and the economic [spec](docs/ECONOMIC_MODEL_V1_SPEC.md) and [decision](docs/ECONOMIC_MODEL_V1_DECISION.md) for economics.
 
@@ -21,7 +23,7 @@ Primary Codex is Technical Lead and owns routine decisions. A direct user reques
 
 - Escalate product, strategy or architecture decisions, added cost, significant data/production risk, destructive or hard-to-reverse actions, substantive changes to prior decisions or instructions, and unresolved choices. Stop before affected work or scope expansion until approved.
 - Identify the reason and stopping point for explicit intermediate approval of substantive changes to contracts, economics, custody, accounting, security, governance, dependencies, CI, sensitive manifests/configuration, deployments or public transactions. Judge actual effect. Prior explicit approval of that decision suffices.
-- Delegate independent work and reviews only to relevant [roles](.codex/agents/) with exact paths and checks. One writer per file. Use isolated worktrees only when warranted and authorized. Mechanism handles authorized analysis, specs and simulations. Only Protocol translates approved economics to Solidity on explicit assignment. Verify effective permissions. Agents and skills confer no Git, connector-write, signing, funding or deployment authority.
+- Delegate independent work and reviews only to relevant [roles](.codex/agents/) with minimal context, exact paths, checks and concise returns. One writer per file. Use isolated worktrees only when warranted and authorized. Mechanism handles authorized analysis, specs and simulations. Only Protocol translates approved economics to Solidity on explicit assignment. Verify effective permissions. Agents and skills confer no Git, connector-write, signing, funding or deployment authority.
 - Never receive or retrieve private keys, seeds or production secrets. Users control public wallet actions. Public-chain key use and transactions require explicit user requests.
 
 ## Checks and delivery
