@@ -2,7 +2,7 @@ import React, { useMemo } from "react";
 import { ModeBadge } from "@/components/ModeBadge";
 import { StateNotice } from "@/components/ui/StateNotice";
 import { buildAuctionEconomicSummary } from "@/lib/auctionEconomics";
-import type { AuctionEconomicAddress, AuctionEconomicAmount, AuctionEconomicsSummary, SerializedAuction } from "@/lib/auctionTypes";
+import type { AuctionEconomicAddress, AuctionEconomicAmount, SerializedAuction } from "@/lib/auctionTypes";
 import { formatAddressOrNone, formatEth } from "@/lib/format";
 
 const statusClasses: Record<AuctionEconomicAmount["status"], string> = {

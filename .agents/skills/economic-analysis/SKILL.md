@@ -1,6 +1,6 @@
 ---
 name: economic-analysis
-description: Analyze BidBack economic behavior using the deterministic Python model, Solidity parity evidence, and declared assumptions without changing approved economics.
+description: Assess BidBack incentives, scenarios or model parity. Excludes UI copy and implementation. No parameter changes.
 ---
 
 # Economic analysis
@@ -12,7 +12,7 @@ Continue authorized analysis without re-requesting approval for the same work.
 
 ## Authority and current decision
 
-Read [model documentation](../../../economic-model/README.md), the
+Use the relevant sections of [model documentation](../../../economic-model/README.md), the
 [specification](../../../docs/ECONOMIC_MODEL_V1_SPEC.md), and the
 [decision record](../../../docs/ECONOMIC_MODEL_V1_DECISION.md).
 Solidity behavior is authoritative, followed by `test/EconomicModelParity.t.sol`,

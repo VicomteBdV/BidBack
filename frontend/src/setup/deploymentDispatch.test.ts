@@ -2,8 +2,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { type Address, type Hex } from "viem";
 const confirmation = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/testnetDeploymentConfirmation", () => ({ confirmTestnetDeployment: confirmation }));
-import { createUnsignedTestnetDeploymentPlan, type UnsignedDeploymentIntent } from "@/lib/testnetDeploymentPlan";
-import { beginAttempt, confirmedHashes, journalKey, loadJournal, newJournal, parseSetupConfig, pendingAttempt, saveJournal, updateAttempt, type DeploymentJournal } from "./deploymentSession";
+import { createUnsignedTestnetDeploymentPlan } from "@/lib/testnetDeploymentPlan";
+import { beginAttempt, confirmedHashes, loadJournal, newJournal, parseSetupConfig, pendingAttempt, saveJournal, updateAttempt, type DeploymentJournal } from "./deploymentSession";
 import { checkWalletReads, createSetupReadRpc, initializeDeployment, quoteExecutionFee, requestDeploymentTransaction, verifyDeployment, type DeploymentServices } from "./deploymentDispatch";
 const account = `0x${"12".repeat(20)}` as Address, hash = `0x${"ab".repeat(32)}` as Hex;
 function fixture({ walletNonce = "0x25", rpcNonce = "0x25" }: { walletNonce?: unknown; rpcNonce?: unknown } = {}) {

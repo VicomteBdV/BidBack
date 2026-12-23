@@ -1,6 +1,10 @@
 # BidBack Codex Workflow
 
-This document expands the compact rules in [`AGENTS.md`](../AGENTS.md). It applies to Codex-assisted work in the existing BidBack repository.
+Start with [AGENTS.md](../AGENTS.md). Follow [engineering continuity](ENGINEERING_CONTINUITY.md) before changes and at handoff. Consult the sections needed for the task.
+
+- For an investigation, start with the affected code, tests and relevant authority below.
+- For changes, use [scope and approval](#scope-risk-and-approval), [delegation](#team-skills-and-delegation) and [validation](#validation-and-evidence). The [execution template](#codex-execution-package) is optional.
+- For delivery, check [staging](#diff-review-and-precise-staging), [PR evidence](#pr-handoff), [independent review](#independent-review-and-corrections) and [merge authority](#commit-merge-and-branch-cleanup).
 
 ## Environment and Authorities
 
@@ -18,23 +22,11 @@ The existing authorities remain separate:
 
 Distinguish approved decisions, actual code behavior, and dated proof. Code presence does not select an economic candidate or authorize a product decision. A procedural update does not reopen the economic evaluation or advance a readiness gate. The Technical Lead / Orchestrator consolidates substantive contradictions for the user before affected implementation; do not resolve them silently through product changes.
 
-Preserve the economic and security invariants in `AGENTS.md`: premium-funded conditional redistribution, full losing-cap refunds, winner surplus, no protocol fee or redistribution without premium, custody, solvency, accounting, permissions, and non-blocking exits under pause. Cap refunds do not reimburse network transaction fees.
-
 ## Core Sequence
 
-1. The user gives a request or a bounded execution package. The primary Codex agent acts as Technical Lead: inspect sources and dependencies, confirm directory/branch/source revision, and identify the actual risk and necessary specialists.
-2. Before modification, expose a file-level plan with acceptance criteria, validation requirements, assigned responsibilities and permissions. A direct request can already authorize this work; apply the approval rules below without requiring a second chat or a ritual second approval.
-3. Delegate independent tasks to the relevant specialists with exact write surfaces. Keep dependent implementation and integration sequential. The Lead resolves technical disagreements from evidence and brings important product or architecture choices to the user.
-4. Implement only authorized changes, reuse existing helpers, and inspect the complete diff, including new files, for scope, secrets, generated artifacts and accidental changes.
-5. Obtain independent Security review for sensitive changes. Route corrections to the domain owner. QA / Release independently checks the final diff, acceptance and validation evidence; required checks must be green before commit.
-6. When authorized, the Lead stages exact paths, commits, pushes the named branch and creates a draft PR containing the plan/package, reviews and evidence. Inspect CI for that HEAD and its tested base; do not substitute a stale run.
-7. QA returns `PASS` or `FAIL` for the inspected scope and revision, considering Security findings where required. The Lead consolidates corrections into one task/package on the same branch/PR and obtains review of the changed revision.
-8. Record the PR and HEAD, verify the current base, green required CI, independent PASS and absence of blockers, then apply the authorization rule under Before merge below.
-9. Perform only the authorized merge and follow-up operations, verify integration, synchronize `main`, and clean up branches only with the required authorization.
+The Lead owns the plan, integration, authorized Git operations and a single handoff. Use the [scope rules](#scope-risk-and-approval) before editing and the [release checks](../.agents/skills/release-verification/SKILL.md#precommit-evidence-gate) before committing. Delegate independent implementation by file. Obtain independent Security review for sensitive changes and independent QA for delivery. Route corrections to the domain owner. Keep the GitHub PR as the shared record when publication is authorized.
 
-The normal flow is **User → Technical Lead → necessary specialists → Security review when relevant → QA / Release → consolidated result**. The Lead owns orchestration and delivery, but cannot relabel its own implementation assessment as independent review. The GitHub PR remains the handoff artifact and shared state; GitHub CI remains the deterministic gate for checks it actually covers.
-
-An external ChatGPT Orchestrator or Work is optional for user-requested or high-risk independent analysis when its value justifies its cost. Its findings return to the Lead; there is one consolidated decision record, not a second mandatory orchestration channel. No additional service or orchestration platform is needed.
+An external ChatGPT Orchestrator or Work is optional for user-requested or high-risk independent analysis. Return findings to the Lead. No additional orchestration service is required.
 
 ## Team, Skills and Delegation
 
@@ -43,6 +35,7 @@ An external ChatGPT Orchestrator or Work is optional for user-requested or high-
 | Technical Lead (primary session) | Context, scoped plan, delegation, ownership of files, integration, evidence and authorized Git delivery. |
 | [Protocol Engineer](../.codex/agents/protocol-engineer.toml) | Explicitly assigned Solidity, Foundry tests and contract scripts; custody, accounting, lifecycle and invariants. |
 | [Frontend Engineer](../.codex/agents/frontend-engineer.toml) | Explicitly assigned Next.js/TypeScript, wallet flows, lifecycle/economics presentation and UX/UI. |
+| [Art Director](../.codex/agents/art-director.toml) | Read-only visual direction and independent visual review against the brief and real browser evidence. No implementation. |
 | [Mechanism Designer](../.codex/agents/mechanism-designer.toml) | Authorized economic specs, analysis and simulations; no silent Solidity or parameter change. Approved on-chain translation goes to Protocol Engineer. |
 | [Security Reviewer](../.codex/agents/security-reviewer.toml) | Independent adversarial review; findings, severity, reproduction and recommendations, without fixing the audited patch. |
 | [QA / Release](../.codex/agents/qa-release.toml) | Independent scope/acceptance/diff and validation review; no fixes, weakened tests or self-approval. |
@@ -66,9 +59,9 @@ Only one writer owns a file at a time. Run independent reads in parallel; serial
 
 ## Codex Configuration and Limits
 
-[`.codex/config.toml`](../.codex/config.toml) enables subagents and caps concurrent child threads at three, excluding the primary. Five roles are available, not five simultaneous workers. Role files under `.codex/agents/` define `name`, `description` and `developer_instructions`. Models and reasoning inherit the parent rather than pinning availability or price assumptions. Skills live in `.agents/skills/`, the supported repository discovery location.
+[`.codex/config.toml`](../.codex/config.toml) enables subagents and caps concurrent child threads at three, excluding the primary. The [role directory](../.codex/agents/) is the live inventory. Role files under `.codex/agents/` define `name`, `description` and `developer_instructions`. Models and reasoning inherit the parent rather than pinning availability or price assumptions. Skills live in `.agents/skills/`, the supported repository discovery location.
 
-The migration environment has IDE-bundled `codex-cli 0.155.0-alpha.16.3`; `codex` is not on its default PATH. Use the installed binary or the IDE, not an invented CLI command. Project configuration depends on the user's project trust and host support; do not edit global trust, models or approval settings silently. Reload/start a session when necessary to discover added roles. Verify configuration recognition and skill discovery locally, and record the exact version and result in the PR.
+The original migration used IDE-bundled `codex-cli 0.155.0-alpha.16.3` outside its default PATH. Use the installed binary or the IDE, not an invented CLI command. Project configuration depends on the user's project trust and host support; do not edit global trust, models or approval settings silently. Reload/start a session when necessary to discover added roles. Verify configuration recognition and skill discovery locally, and record the exact version and result in the PR.
 
 Security and QA default to `sandbox_mode = "read-only"` and `approval_policy = "never"`. Their instructions also prohibit writes through browsers/connectors. These settings are not a complete capability ACL: runtime overrides from the parent can take precedence, and a filesystem sandbox does not itself make every connector read-only. Confirm the effective permissions in the host. Do not claim technical enforcement merely from the TOML file. If a host exposes only generic delegation without selecting a custom role, pass the role instructions explicitly, keep review procedural/read-only, and disclose that the custom sandbox was not applied; use a supported read-only session when technical isolation is required.
 
@@ -136,18 +129,11 @@ The approved package authorizes only the operations it expressly lists. Sensitiv
 
 Use the existing CI without modifying it unless a separately approved sensitive lot explicitly includes that change. Codex may run validations authorized by the request/plan/package when the environment permits them. There is no general prohibition based on the former Windows workflow. Required checks must pass before commit; CI must also be green for the relevant revision before merge.
 
-At source commit `4dc7e636b8dfee90902d9459e8f48e1bc5cb1e79`, [`ci.yml`](../.github/workflows/ci.yml) configures one Ubuntu job on push and pull request, with Foundry and Node.js 22. It installs frontend dependencies with `npm --prefix frontend ci` and runs:
+During iteration, select the smallest relevant test. For example, from the root run `npm --prefix frontend run test -- src/lib/auctionFilters.test.ts` for catalogue filters. This does not replace the [precommit evidence gate](../.agents/skills/release-verification/SKILL.md#precommit-evidence-gate).
 
-| Configured check | Command | Coverage boundary |
-| --- | --- | --- |
-| Foundry | `forge test -vv` | Configured Solidity suite; see [`foundry.toml`](../foundry.toml) |
-| Frontend Vitest | `npm --prefix frontend run test` | `vitest run`, selecting `src/**/*.test.{ts,tsx}` in jsdom |
-| Frontend typecheck | `npm --prefix frontend run typecheck` | `tsc --noEmit` under the frontend TypeScript configuration |
-| Frontend production build | `npm --prefix frontend run build` | `next build`; not proof of hosted runtime behavior or visual quality |
+Verify the revision's [CI job](../.github/workflows/ci.yml), [Foundry settings](../foundry.toml), [frontend commands](../frontend/package.json), [Vitest selection](../frontend/vitest.config.ts), [typecheck](../frontend/tsconfig.json) and [build configuration](../frontend/next.config.ts) before reusing evidence. The Ubuntu job on push and pull request runs Foundry, installs frontend dependencies under Node 22 and runs Vitest (including the deployment JSON validator), typecheck and production build. A green build alone cannot establish hosted runtime behavior.
 
-These mappings come from [`frontend/package.json`](../frontend/package.json), [`vitest.config.ts`](../frontend/vitest.config.ts), [`tsconfig.json`](../frontend/tsconfig.json), and [`next.config.ts`](../frontend/next.config.ts). They describe configured coverage, not a claim that a current run passed.
-
-This CI does not run the Python economic validations, standalone `.mjs` suites (including deployment-validator, local-lifecycle, and Base Sepolia verifier tests), real-wallet validation, the specific Anvil `31338` scenario, Base Sepolia execution, or visual-quality validation. The presence of scripts or tests does not establish their execution.
+Separate evidence is needed for applicable Python economics tests, Node suites under `frontend/scripts/` (including local lifecycle and Base Sepolia), real wallets, the specific Anvil `31338` scenario, Base Sepolia execution and visual checks. Use [release verification](../.agents/skills/release-verification/SKILL.md#coverage-beyond-ci) for commands and limits.
 
 Select checks proportionately for the lot. Retain relevant manual checks for required evidence absent from CI; give exact commands or an explicit interaction procedure, environment, and expected result. Do not ask the user to repeat a check already executed reliably by CI for the relevant revision and configuration. A failed, missing, stale, or unrelated run is not equivalent evidence.
 
@@ -238,9 +224,9 @@ A new commit after `PASS` requires review of the additional changes and updated 
 
 ## Commit, Merge, and Branch Cleanup
 
-A user request or package may authorize named branch creation, bounded edits, exact staging, commit, push of that branch and draft PR creation together. Record the permitted operations in the plan; absent authorization, do not perform them. Require applicable validations to be green before commit, including the Foundry/frontend suite and diff checks in the release-verification skill. A missing or failed required check blocks commit: future CI is not a substitute for missing pre-commit evidence. After publication, inspect CI for the actual HEAD/base before considering merge. Do not ask the user to repeat reliable existing evidence for the same revision and configuration.
+Record permitted operations and exact paths in the plan. Follow [AGENTS.md](../AGENTS.md) for the standing mandate, exceptions and exclusions, and [engineering continuity](ENGINEERING_CONTINUITY.md) for synchronization. A narrower package governs its lot. Never rewrite history, force-push or delete branches without an explicit request for that exact operation.
 
-The standing mandate in [AGENTS.md](../AGENTS.md) covers the named routine operations and gated PR merges only. Follow [Engineering continuity](ENGINEERING_CONTINUITY.md). It excludes direct writes to main, deployment, public transactions, out-of-scope changes, bypassing red CI, force-push and branch deletion. Sensitive operations need distinct explicit authorization. Never rewrite history, force-push, or delete branches unless the user explicitly requests that exact operation.
+Missing or failed [required checks](../.agents/skills/release-verification/SKILL.md#precommit-evidence-gate) block commit. Future CI cannot supply missing precommit evidence. After publication inspect CI for the actual HEAD and tested base.
 
 Before merge:
 
@@ -301,8 +287,6 @@ The multi-agent migration explicitly changes two procedural defaults at the user
 
 On 22 December 2026 the Product Owner delegated routine merges after review and checks. This changes who clears the final routine step. The previous migration record above describes its own period. Sensitive approvals, restricted packages, Product decisions and all evidence gates remain in force.
 
-Historical scope: the following restrictions applied only to the earlier migration, integrated at commit `d4a5c95`. They do not define permissions for later lots, which require their own applicable authorization.
+Historical only. The migration from `4dc7e636b8dfee90902d9459e8f48e1bc5cb1e79` was integrated at `d4a5c95`. Its user-prepared branch `docs/workflow-orchestration-migration` and approved plan allowed only AGENTS.md and this document.
 
-For the workflow migration from source commit `4dc7e636b8dfee90902d9459e8f48e1bc5cb1e79`, the earlier lot restrictions remain in force until integration. This migration requires an explicitly approved file-level plan and the user-prepared branch `docs/workflow-orchestration-migration`. Only `AGENTS.md` and this document may change; no new file is authorized.
-
-For this migration, Codex must not execute Git commands, tests, typecheck, build, servers, commits, pushes, PR creation, deployments, or transactions. Confirm environment metadata through direct file reads and perform documentary review only. Git delivery follows the earlier user-controlled procedure. The permissions described above do not authorize their own adoption or execution during this migration.
+The original authorization limited Codex to direct file reads and documentary review. It excluded Git commands, tests, typecheck, builds, servers, publication, deployments and transactions. The user controlled Git delivery. Those restrictions applied only to that migration.

@@ -11,7 +11,7 @@ export default defineConfig({
     clearMocks: true,
     environment: "jsdom",
     globals: true,
-    include: ["src/**/*.test.{ts,tsx}"],
+    include: ["src/**/*.test.{ts,tsx,mjs}"],
     restoreMocks: true,
     setupFiles: ["./src/test/setup.ts"],
     unstubGlobals: true

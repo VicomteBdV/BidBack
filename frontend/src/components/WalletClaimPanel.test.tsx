@@ -632,6 +632,8 @@ describe.each(auctionClaims)("$label displayed-lot identity", ({ label, success 
 
   it.each(["reference recheck", "fresh deployment", "final chain"])("rechecks the action epoch after the final %s await including away/back", async (boundary) => {
     const f = setupClaims();
+    // NFT review can enable while the initial claim-data load still needs its own chain check.
+    await waitFor(() => expect(screen.getByRole("button", { name: "Review claim refund" })).toBeEnabled());
     await waitFor(() => expect(screen.getByRole("button", { name: `Review ${label}` })).toBeEnabled());
     const originalBlock = await f.getBlock();
     f.getBlock.mockClear();

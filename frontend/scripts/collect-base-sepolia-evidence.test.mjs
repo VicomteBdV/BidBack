@@ -7,7 +7,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { toFunctionSelector } from "viem";
 import { LEGACY_PROFILE, AMOUNT_RANK_PROFILE, AMOUNT_RANK_IDENTITY } from "./local-lifecycle-core.mjs";
-import { roles, manifest as fixtureManifest, lifecycleClient } from "./verify-base-sepolia-lifecycle.test.mjs";
+import { roles, manifest as fixtureManifest, lifecycleClient } from "./base-sepolia-fixtures.mjs";
 import {
   MANIFEST_PATH, PHASES, REPO_ROOT, assertSessionSource, manifestProvenance, phaseEvidence,
   sessionContext, validateSession, verifyPhase
