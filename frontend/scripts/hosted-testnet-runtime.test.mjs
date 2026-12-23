@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import {
   checkHostedTestnetRuntime,
   createHostedTestnetBuildStamp,
@@ -70,7 +71,7 @@ test("build command writes only its public stamp and does not print configuratio
   const result = command(["--write-stamp"]);
   assert.equal(result.status, 0);
   assert.equal(result.writes.length, 1);
-  assert.ok(result.writes[0].filename.endsWith("/hosted-testnet-build.json"));
+  assert.equal(result.writes[0].filename, fileURLToPath(new URL("../hosted-testnet-build.json", import.meta.url)));
   assert.deepEqual(JSON.parse(result.writes[0].contents), stamp);
   assert.doesNotMatch(result.output, /example\.invalid|synthetic-server-token|Synthetic Base/);
 });

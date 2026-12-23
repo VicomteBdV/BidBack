@@ -245,6 +245,7 @@ describe("auctionFilters", () => {
 
     expect(run(auctions, { query: "auction #7" }).map((auction) => auction.auctionId)).toEqual(["7"]);
     expect(run(auctions, { query: "golden" }).map((auction) => auction.auctionId)).toEqual(["7"]);
+    expect(run(auctions, { query: "  GoLdEn  " })).toEqual([auctions[1]]);
     expect(run(auctions, { query: "browse collection" }).map((auction) => auction.auctionId)).toEqual(["7"]);
     expect(run(auctions, { query: "0000009999" }).map((auction) => auction.auctionId)).toEqual(["7"]);
   });
@@ -268,6 +269,10 @@ describe("auctionFilters", () => {
         connectedWallet: testAddresses.primaryBidder
       }).map((auction) => auction.auctionId)
     ).toEqual(["3", "2"]);
+  });
+
+  it.each(["createdByWallet", "involvingWallet"] as const)("returns no matches for %s without a wallet", (status) => {
+    expect(run([auctionFixture()], { status, sort: "endingSoon" })).toEqual([]);
   });
 
   it("sorts newest, oldest, ending soon, and highest bid", () => {
@@ -294,5 +299,20 @@ describe("auctionFilters", () => {
       "2",
       "1"
     ]);
+  });
+
+  it("keeps end-time ordering distinct from bidding eligibility and preserves the source list", () => {
+    const expired = auctionFixture({ auctionId: "1", endTime: "1499" });
+    const atEnd = auctionFixture({ auctionId: "2", endTime: "1500" });
+    const ended = auctionFixture({ auctionId: "3", endTime: "1600", state: 1, stateLabel: "ENDED" });
+    const flagged = auctionFixture({ auctionId: "9", finalized: true });
+    const finalized = auctionFixture({ auctionId: "10", state: 2, stateLabel: "FINALIZED" });
+    const open = auctionFixture({ auctionId: "4", endTime: "2100" });
+    const auctions = [expired, flagged, open, ended, finalized, atEnd];
+
+    expect(run(auctions, { sort: "endingSoon" })).toEqual([atEnd, ended, open, expired, finalized, flagged]);
+    expect(run(auctions, { status: "finalized" })).toEqual([finalized, flagged]);
+    expect(run(auctions, { status: "open" })).toEqual([open]);
+    expect(auctions).toEqual([expired, flagged, open, ended, finalized, atEnd]);
   });
 });

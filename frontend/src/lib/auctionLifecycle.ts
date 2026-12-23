@@ -73,8 +73,12 @@ function isAuctionExpired(endTime: string | bigint | number | null | undefined, 
   return nowSeconds >= parsedEndTime;
 }
 
+export function isAuctionFinalized(auction: Pick<SerializedAuction, "finalized" | "state">) {
+  return auction.finalized || auction.state === 2;
+}
+
 function timeStatusLabel(auction: SerializedAuction, nowSeconds: bigint) {
-  if (auction.finalized || auction.state === 2) return "Auction finalized";
+  if (isAuctionFinalized(auction)) return "Auction finalized";
   if (auction.state === 1) return "Auction ended";
 
   const endTime = parseTimestampSeconds(auction.endTime);
@@ -98,7 +102,7 @@ function hasBidderReward(auction: SerializedAuction, key: "primaryBidder" | "sec
 export function getAuctionLifecycle(auction: SerializedAuction, nowSeconds?: AuctionTimeInput): AuctionLifecycle {
   const resolvedNowSeconds = resolveAuctionSnapshotNowSeconds([auction], nowSeconds);
   const isOpen = auction.state === 0 && !auction.finalized;
-  const isFinalized = auction.finalized || auction.state === 2;
+  const isFinalized = isAuctionFinalized(auction);
   const isExpired = isAuctionExpired(auction.endTime, resolvedNowSeconds) || auction.state === 1;
   const canBid = isOpen && !isExpired;
   const canFinalize = !isFinalized && isExpired;

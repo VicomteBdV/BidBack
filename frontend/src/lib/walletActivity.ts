@@ -8,7 +8,6 @@ import {
   buildWalletActionQueue,
   type WalletActionQueue,
   type WalletActivityAuction,
-  type WalletAuctionPosition,
   type WalletGlobalCredits
 } from "@/lib/walletActionQueue";
 

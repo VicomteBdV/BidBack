@@ -1,4 +1,5 @@
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
 import {
   LOCAL_ANVIL_CHAIN_ID,
@@ -288,8 +289,18 @@ test("root wrapper validates before npm, preserves profile and stops on prefligh
     await chmod(stub, 0o700);
     const run = async (args, fail = "0") => {
       await writeFile(journal, "");
-      const result = spawnSync("/bin/bash", [new URL("../../scripts/local-lifecycle-smoke.sh", import.meta.url).pathname, ...args],
-        { encoding: "utf8", env: { PATH: `${directory}:/usr/bin:/bin`, TEST_NPM_JOURNAL: journal, TEST_PREFLIGHT_FAIL: fail } });
+      const wrapper = fileURLToPath(new URL("../../scripts/local-lifecycle-smoke.sh", import.meta.url));
+      const windows = process.platform === "win32";
+      const bash = windows ? process.env.GIT_BASH_EXE || path.join(process.env.LOCALAPPDATA, "Programs/Git/bin/bash.exe") : "/bin/bash";
+      // Git Bash expects POSIX paths inside the shell. Never fall back to a real npm.
+      const result = windows
+        ? spawnSync(bash, ["--noprofile", "--norc", "-c",
+            'set -e; dir=$(/usr/bin/cygpath -u "$1"); wrapper=$(/usr/bin/cygpath -u "$2"); shift 2; export PATH="$dir:/usr/bin:/bin" TEST_NPM_JOURNAL="$dir/npm-args.log"; [[ $(command -v npm) == "$dir/npm" ]] || exit 125; exec /bin/bash -o igncr "$wrapper" "$@"',
+            "test", directory, wrapper, ...args],
+            { encoding: "utf8", env: { SystemRoot: process.env.SystemRoot, TEST_PREFLIGHT_FAIL: fail } })
+        : spawnSync(bash, [wrapper, ...args],
+            { encoding: "utf8", env: { PATH: `${directory}:/usr/bin:/bin`, TEST_NPM_JOURNAL: journal, TEST_PREFLIGHT_FAIL: fail } });
+      if (result.error) throw result.error;
       return { result, calls: (await readFile(journal, "utf8")).trim().split("\n").filter(Boolean) };
     };
     for (const args of [[], ["--profile"], ["--profile", "unknown"], ["--preflight-only"],
