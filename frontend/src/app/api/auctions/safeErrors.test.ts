@@ -121,7 +121,7 @@ function readerClient({
     }),
     getBlock: vi.fn(async (request: { blockNumber?: bigint }) => {
       if (blockFailure && request.blockNumber !== undefined) throw error;
-      return { number: 42n, timestamp: 1780000100n };
+      return { number: request.blockNumber ?? 42n, timestamp: 1780000100n };
     })
   } as unknown as PublicClient;
   mocks.createPublicClient.mockReturnValue(client);

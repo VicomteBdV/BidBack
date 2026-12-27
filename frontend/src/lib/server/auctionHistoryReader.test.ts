@@ -105,6 +105,103 @@ function mockClient({
   } as unknown as PublicClient;
 }
 
+describe("Base Sepolia history", () => {
+  const deployment = { ...localDeploymentFixture, chainId: 84532 };
+  const auction = { ...auctionDetailFixture.auction, readBlockNumber: "1000" };
+  const record = bidRecord(testAddresses.primaryBidder, 10n, 123n);
+  const log = {
+    ...eventLog({ ...record, auctionId: 1n }, 801n, 0, "a"),
+    address: deployment.contracts.auctionHouse, blockHash: txHash("b"), transactionIndex: 0
+  };
+  const block = { number: 801n, timestamp: 123n, hash: txHash("b"), transactions: [txHash("a")] };
+
+  function setup(overrides: MockClientOptions = {}, blockData = block) {
+    const client = mockClient({ bidRecords: [record], eventLogs: { BidPlaced: [log] }, ...overrides });
+    vi.mocked(client.getBlock).mockResolvedValue(blockData as unknown as Awaited<ReturnType<PublicClient["getBlock"]>>);
+    return { client, deployment, auction, auctionId: 1n };
+  }
+
+  it("pins all reads and verifies the bid even when creation predates the window", async () => {
+    const options = setup();
+    const result = await readAuctionHistory(options);
+    expect(result.partial).toBe(true);
+    expect(result.bids[0].transactionHash).toBe(txHash("a"));
+    expect(result.events[0].transactionHash).toBe(txHash("a"));
+    expect(options.client.getContractEvents).toHaveBeenCalledTimes(9);
+    for (const [request] of vi.mocked(options.client.getContractEvents).mock.calls) {
+      expect(request).toMatchObject({ fromBlock: 801n, toBlock: 1000n });
+    }
+    expect(options.client.readContract).toHaveBeenCalledTimes(2);
+    for (const [request] of vi.mocked(options.client.readContract).mock.calls) {
+      expect(request.blockNumber).toBe(1000n);
+    }
+  });
+
+  it.each([
+    ["wrong timestamp", { ...block, timestamp: 124n }],
+    ["wrong height", { ...block, number: 802n }],
+    ["changed block", { ...block, hash: txHash("c") }],
+    ["different transaction", { ...block, transactions: [txHash("c")] }]
+  ] as const)("withholds hashes from both surfaces for %s", async (_, data) => {
+    const result = await readAuctionHistory(setup({}, { ...data, transactions: [...data.transactions] }));
+    expect(result.bids[0]).toMatchObject({ amount: "10", timestamp: "123" });
+    expect(result.events).toHaveLength(1);
+    expect(JSON.stringify(result)).not.toContain(txHash("a"));
+    expect(result.partial).toBe(true);
+  });
+
+  it.each([{ removed: true }, { blockNumber: 800n }, { blockNumber: 1001n },
+    { address: testAddresses.seller }, { args: { ...log.args, auctionId: 2n } }
+  ])("rejects foreign or stale events before fetching blocks %#", async change => {
+    const options = setup({ eventLogs: { BidPlaced: [{ ...log, ...change }] } });
+    const result = await readAuctionHistory(options);
+    expect(result.bids).toHaveLength(1);
+    expect(options.client.getBlock).not.toHaveBeenCalled();
+    expect(result.events).toEqual([]);
+    expect(result.partial).toBe(true);
+  });
+
+  it.each([{ failBidRecords: true }, { bidRecords: [] }, { bidRecords: [{ ...record, amount: 11n }] }])(
+    "never exposes an unreconciled bid hash through the timeline", async overrides => {
+      const result = await readAuctionHistory(setup(overrides));
+      expect(result.events).toHaveLength(1);
+      expect(JSON.stringify(result)).not.toContain(txHash("a"));
+      expect(result.partial).toBe(true);
+    });
+
+  const extension = { ...log, logIndex: 1, args: { auctionId: 1n, newEndTime: 200n, extensionsUsed: 1n } };
+  it.each([{ failBidRecords: true }, { failEventNames: ["BidPlaced"] }])(
+    "redacts the same transaction on extension and related events %#", async failure => {
+      const result = await readAuctionHistory(setup({
+        ...failure, eventLogs: { BidPlaced: [log], AuctionExtended: [extension], AuctionEnded: [{ ...extension, logIndex: 2 }] }
+      }));
+      expect(result.events.map(event => event.kind)).toContain("auction-extended");
+      expect(JSON.stringify(result)).not.toContain(txHash("a"));
+      expect(result.partial).toBe(true);
+    });
+
+  it("preserves links for an extension paired with a verified bid", async () => {
+    const result = await readAuctionHistory(setup({ eventLogs: { BidPlaced: [log], AuctionExtended: [extension] } }));
+    expect(result.events.map(event => event.transactionHash)).toEqual([txHash("a"), txHash("a")]);
+  });
+
+  it("keeps the canonical page without scanning when the anchor is unavailable", async () => {
+    const options = setup();
+    const result = await readAuctionHistory({ ...options, auction: { ...auction, readBlockNumber: undefined } });
+    expect(result.bids).toHaveLength(1);
+    expect(result.partial).toBe(true);
+    expect(options.client.getContractEvents).not.toHaveBeenCalled();
+  });
+
+  it("pins earlier pages without scanning logs", async () => {
+    const options = setup();
+    const result = await readAuctionHistory({ ...options, before: 1n });
+    expect(result.bids).toHaveLength(1);
+    expect(options.client.readContract).toHaveBeenCalledWith(expect.objectContaining({ functionName: "getBid", blockNumber: 1000n }));
+    expect(options.client.getContractEvents).not.toHaveBeenCalled();
+  });
+});
+
 describe("auctionHistoryReader", () => {
   it.each([0, 1, 199, 200, 201, 205, 400, 450])("paginates all %i canonical records without overlap, omissions or extra RPC work", async (count) => {
     const client = mockClient({ bidRecords: Array.from({ length: count }, (_, index) => bidRecord(testAddresses.primaryBidder, BigInt(index + 1), BigInt(index + 100))) });
