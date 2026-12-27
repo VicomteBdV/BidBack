@@ -39,15 +39,14 @@ type EventReadableClient = {
     eventName: string;
     args?: Record<string, unknown>;
     fromBlock: bigint;
-    toBlock: "latest";
+    toBlock: "latest" | bigint;
   }) => Promise<RawHistoryLog[]>;
 };
 
-type BlockReadableClient = {
-  getBlock: (request: { blockNumber: bigint }) => Promise<{ timestamp?: bigint | number | string }>;
-};
-
 type RawHistoryLog = {
+  address?: Address;
+  blockHash?: string;
+  transactionIndex?: number;
   args?: Record<string, unknown>;
   transactionHash?: `0x${string}` | null;
   blockNumber?: bigint | null;
@@ -172,11 +171,13 @@ async function readBidRecords({
   client,
   deployment,
   auctionId,
+  head,
   before
 }: {
   client: PublicClient;
   deployment: DeploymentFile;
   auctionId: bigint;
+  head?: bigint;
   before?: bigint;
 }): Promise<BidRecordReadResult> {
   let totalBidCount: string | null = null;
@@ -186,6 +187,7 @@ async function readBidRecords({
       address: deployment.contracts.auctionHouse,
       abi: auctionHouseAbi,
       functionName: "getBidCount",
+      blockNumber: head,
       args: [auctionId]
     })) as bigint;
     if (typeof bidCount !== "bigint" || bidCount < 0n || bidCount > MAX_UINT256) throw new Error("Invalid bid count");
@@ -203,6 +205,7 @@ async function readBidRecords({
         address: deployment.contracts.auctionHouse,
         abi: auctionHouseAbi,
         functionName: "getBid",
+        blockNumber: head,
         args: [auctionId, recordIndex]
       });
 
@@ -241,22 +244,31 @@ async function readBidRecords({
 async function readEventsForConfig({
   client,
   config,
+  head,
   auctionId
 }: {
   client: PublicClient;
   config: HistoryEventConfig;
+  head?: bigint;
   auctionId: bigint;
 }): Promise<EventReadResult> {
   try {
     const eventClient = client as unknown as EventReadableClient;
+    const fromBlock = head !== undefined && head > 199n ? head - 199n : 0n;
     const logs = await eventClient.getContractEvents({
       address: config.address,
       abi: config.abi,
       eventName: config.eventName,
       args: { auctionId },
-      fromBlock: 0n,
-      toBlock: "latest"
+      fromBlock,
+      toBlock: head ?? "latest"
     });
+
+    if (head !== undefined && logs.some(log =>
+      log.removed || log.args?.auctionId !== auctionId || realLogIndex(log) === undefined ||
+      typeof log.blockNumber !== "bigint" || log.blockNumber < fromBlock || log.blockNumber > head ||
+      (log.address !== undefined && log.address.toLowerCase() !== config.address.toLowerCase())
+    )) throw new Error("Invalid event window");
 
     // Retain only the earliest bounded timeline window, even if the RPC returns
     // more logs or returns them in reverse order. Bid verification uses its own
@@ -302,10 +314,12 @@ async function readEventsForConfig({
 async function readHistoryLogs({
   client,
   deployment,
+  head,
   auctionId
 }: {
   client: PublicClient;
   deployment: DeploymentFile;
+  head?: bigint;
   auctionId: bigint;
 }): Promise<EventReadResult> {
   const eventConfigs: HistoryEventConfig[] = [
@@ -379,6 +393,7 @@ async function readHistoryLogs({
       readEventsForConfig({
         client,
         config,
+        head,
         auctionId
       })
     )
@@ -388,6 +403,9 @@ async function readHistoryLogs({
   const warnings = results.flatMap((result) => (result.warning ? [result.warning] : []));
   const totalLogCount = results.reduce((count, result) => count + (result.totalLogCount ?? 0), 0);
   const bidResult = results[1];
+  if (head !== undefined && results[0].totalLogCount !== 1) {
+    warnings.push("The recent event window does not establish a complete auction timeline.");
+  }
   if (totalLogCount > MAX_HISTORY_EVENTS) {
     warnings.push(`Auction timeline is limited to the first ${MAX_HISTORY_EVENTS} logs returned by the RPC.`);
   }
@@ -400,12 +418,12 @@ async function readHistoryLogs({
   };
 }
 
-async function readBlockTimestamps(client: PublicClient, logs: TaggedHistoryLog[]) {
-  const blockClient = client as unknown as BlockReadableClient;
+async function readBlockTimestamps(client: PublicClient, logs: TaggedHistoryLog[], verifyLinks: boolean) {
   const blockNumbers = Array.from(
     new Set(logs.map((log) => log.blockNumber).filter((value): value is bigint => typeof value === "bigint"))
   );
   const timestamps = new Map<string, string>();
+  const linked = new Set<TaggedHistoryLog>();
   const warnings: string[] = [];
 
   let nextBlock = 0;
@@ -414,7 +432,19 @@ async function readBlockTimestamps(client: PublicClient, logs: TaggedHistoryLog[
       while (nextBlock < blockNumbers.length) {
         const blockNumber = blockNumbers[nextBlock++];
         try {
-          const block = await blockClient.getBlock({ blockNumber });
+          const block = await client.getBlock({ blockNumber });
+          if (verifyLinks) {
+            if (block.number !== blockNumber || typeof block.timestamp !== "bigint") throw new Error("Invalid block");
+            for (const log of logs) {
+              if (log.blockNumber !== blockNumber || !log.transactionHash) continue;
+              const index = log.transactionIndex;
+              if (log.address && block.hash && block.hash === log.blockHash &&
+                  typeof index === "number" && Number.isSafeInteger(index) && index >= 0 &&
+                  /^0x[0-9a-f]{64}$/i.test(log.transactionHash) && block.transactions?.[index] === log.transactionHash) {
+                linked.add(log);
+              }
+            }
+          }
           timestamps.set(blockNumber.toString(), toDecimalString(block.timestamp));
         } catch {
           warnings.push(`Unable to read timestamp for block ${blockNumber.toString()}.`);
@@ -423,7 +453,7 @@ async function readBlockTimestamps(client: PublicClient, logs: TaggedHistoryLog[
     })
   );
 
-  return { timestamps, warnings };
+  return { timestamps, warnings, linked };
 }
 
 function eventActor(log: TaggedHistoryLog): Address | undefined {
@@ -502,7 +532,7 @@ function serializeHistoryEvent(
   };
 }
 
-function realLogIndex(log: TaggedHistoryLog): number | undefined {
+function realLogIndex(log: RawHistoryLog): number | undefined {
   if (typeof log.logIndex === "bigint" && log.logIndex >= 0n && log.logIndex <= BigInt(Number.MAX_SAFE_INTEGER)) {
     return Number(log.logIndex);
   }
@@ -510,7 +540,10 @@ function realLogIndex(log: TaggedHistoryLog): number | undefined {
   return undefined;
 }
 
-function mergeBidRecordsWithLogs(result: BidRecordReadResult, events: EventReadResult, auctionId: bigint) {
+function mergeBidRecordsWithLogs(
+  result: BidRecordReadResult, events: EventReadResult, auctionId: bigint,
+  evidence?: Awaited<ReturnType<typeof readBlockTimestamps>>
+) {
   const records = result.bids;
   if (records.length === 0) return { bids: records };
   const bidLogs = [...(events.bidLogs ?? [])].sort(sortChronologically);
@@ -524,6 +557,7 @@ function mergeBidRecordsWithLogs(result: BidRecordReadResult, events: EventReadR
       const orderKey = `${log.blockNumber}:${logIndex}`;
       if (orderKeys.has(orderKey)) return false;
       orderKeys.add(orderKey);
+      if (evidence && (!evidence.linked.has(log) || evidence.timestamps.get(log.blockNumber.toString()) !== record.timestamp)) return false;
       return record.index === String(index) && log.args?.auctionId === auctionId &&
         toAddress(log.args?.bidder)?.toLowerCase() === record.bidder.toLowerCase() &&
         typeof log.args?.amount === "bigint" && log.args.amount.toString() === record.amount;
@@ -569,27 +603,47 @@ export async function readAuctionHistory({
   before?: bigint;
 }): Promise<AuctionHistory> {
   const warnings: string[] = [];
+  const sepolia = deployment.chainId === 84532;
+  const head = sepolia && auction.readBlockNumber !== undefined &&
+    /^(0|[1-9][0-9]{0,77})$/.test(auction.readBlockNumber) ? BigInt(auction.readBlockNumber) : undefined;
+  const scan = before === undefined && (!sepolia || head !== undefined);
+  if (sepolia && head === undefined) warnings.push("Block reference unavailable. Showing recorded bids without event links.");
   const [bidRecordResult, eventResult] = await Promise.all([
-    readBidRecords({ client, deployment, auctionId, before }),
-    before === undefined ? readHistoryLogs({ client, deployment, auctionId }) : Promise.resolve<EventReadResult>({ logs: [] })
+    readBidRecords({ client, deployment, auctionId, before, head }),
+    scan ? readHistoryLogs({ client, deployment, auctionId, head }) : Promise.resolve<EventReadResult>({ logs: [] })
   ]);
 
   if (bidRecordResult.warning) warnings.push(bidRecordResult.warning);
   if (eventResult.warning) warnings.push(eventResult.warning);
 
-  const timestampResult = await readBlockTimestamps(client, eventResult.logs);
+  const timestampResult = await readBlockTimestamps(client, eventResult.logs, sepolia);
   warnings.push(...timestampResult.warnings);
 
-  const events = eventResult.logs.map((log, index) => serializeHistoryEvent(log, timestampResult.timestamps, index));
   // Event-only fallback belongs in the timeline: it cannot establish canonical
   // getBid indices and must never fabricate rows in the canonical bid table.
   const bidMerge = bidRecordResult.readSucceeded && before === undefined
-    ? mergeBidRecordsWithLogs(bidRecordResult, eventResult, auctionId)
+    ? mergeBidRecordsWithLogs(bidRecordResult, eventResult, auctionId, sepolia ? timestampResult : undefined)
     : { bids: bidRecordResult.bids, warning: before !== undefined && bidRecordResult.bids.length > 0
       ? "Earlier bid transaction metadata is unavailable; earlier pages read canonical records without rescanning event logs."
       : undefined };
   if (bidMerge.warning) warnings.push(bidMerge.warning);
   const bids = bidMerge.bids;
+  // An anti-sniping extension shares its transaction with the triggering bid.
+  // Apply the same decision to every event carrying that transaction hash.
+  const bidTransactions = new Set(eventResult.logs
+    .filter(log => log.kind === "bid-placed" || log.kind === "auction-extended")
+    .map(log => log.transactionHash));
+  const verifiedBids = new Set(bids.map(bid => bid.transactionHash));
+  let hiddenLink = false;
+  const events = eventResult.logs.map((log, index) => {
+    // Redact before serialization because the event ID also includes the hash.
+    const hash = log.transactionHash;
+    const hide = sepolia && (!timestampResult.linked.has(log) ||
+      (hash && bidTransactions.has(hash) && !verifiedBids.has(hash)));
+    if (hide && hash) hiddenLink = true;
+    return serializeHistoryEvent(hide ? { ...log, transactionHash: undefined } : log, timestampResult.timestamps, index);
+  });
+  if (hiddenLink && !bidMerge.warning) warnings.push("Some transaction links could not be verified.");
 
   return {
     auctionId: auctionId.toString(),
