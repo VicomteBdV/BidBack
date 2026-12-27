@@ -16,6 +16,12 @@ import type { DeploymentFile } from "@/lib/server/auctionReader";
 const MAX_BID_HISTORY_RECORDS = 200;
 const MAX_HISTORY_EVENTS = 250;
 const MAX_BLOCK_READ_CONCURRENCY = 8;
+const EVENT_WINDOW_BLOCKS = 200n;
+const MAX_OLDER_WINDOWS = 4;
+const MAX_OLDER_BLOCKS = 16;
+const MAX_BATCH_LOGS = 1000;
+// Search hints only. https://docs.base.org/upgrades/denim/migrate-from-flashblocks
+const SEPOLIA_DENIM = 1792605600n;
 const MAX_UINT256 = (1n << 256n) - 1n;
 
 export class InvalidBidHistoryCursorError extends Error {
@@ -254,7 +260,7 @@ async function readEventsForConfig({
 }): Promise<EventReadResult> {
   try {
     const eventClient = client as unknown as EventReadableClient;
-    const fromBlock = head !== undefined && head > 199n ? head - 199n : 0n;
+    const fromBlock = head !== undefined && head >= EVENT_WINDOW_BLOCKS ? head - EVENT_WINDOW_BLOCKS + 1n : 0n;
     const logs = await eventClient.getContractEvents({
       address: config.address,
       abi: config.abi,
@@ -311,15 +317,84 @@ async function readEventsForConfig({
   }
 }
 
+// Base Sepolia went from one block per two seconds to five per second.
+// Second-resolution timestamps cannot identify transactions or prove coverage.
+function olderWindows(head: bigint, auction: SerializedAuction, bids: AuctionBidHistoryEntry[]) {
+  const windows: { fromBlock: bigint; toBlock: bigint }[] = [];
+  if (!auction.chainTimestamp || !/^\d{1,20}$/.test(auction.chainTimestamp)) return windows;
+  const now = BigInt(auction.chainTimestamp);
+  const lastOlderBlock = head - EVENT_WINDOW_BLOCKS;
+  const times = [...bids.map(bid => bid.timestamp), auction.startTime];
+  if (auction.finalized) times.push(auction.endTime);
+  for (const time of times) {
+    if (windows.length === MAX_OLDER_WINDOWS) break;
+    if (!/^\d{1,20}$/.test(time)) continue;
+    const then = BigInt(time);
+    if (then > now) continue;
+    const modern = now <= SEPOLIA_DENIM ? 0n : now - (then > SEPOLIA_DENIM ? then : SEPOLIA_DENIM);
+    const estimate = head - modern * 5n - (now - then - modern) / 2n;
+    if (estimate < 0n || estimate > lastOlderBlock || windows.some(w => estimate >= w.fromBlock && estimate <= w.toBlock)) continue;
+    const margin = (EVENT_WINDOW_BLOCKS - 1n) / 2n;
+    let fromBlock = estimate > margin ? estimate - margin : 0n;
+    let toBlock = fromBlock + EVENT_WINDOW_BLOCKS - 1n;
+    if (toBlock > lastOlderBlock) toBlock = lastOlderBlock;
+    for (const w of windows) {
+      if (w.toBlock < estimate && w.toBlock >= fromBlock) fromBlock = w.toBlock + 1n;
+      if (w.fromBlock > estimate && w.fromBlock <= toBlock) toBlock = w.fromBlock - 1n;
+    }
+    windows.push({ fromBlock, toBlock });
+  }
+  return windows;
+}
+
+const historyEvents = [...auctionHouseAbi, ...escrowVaultAbi, ...distributionVaultAbi]
+  .filter(item => item.type === "event")
+  .filter(item => item.inputs[0].name === "auctionId");
+
+async function readOlderLogs(
+  client: PublicClient, configs: HistoryEventConfig[], auctionId: bigint,
+  windows: ReturnType<typeof olderWindows>, available: number
+): Promise<TaggedHistoryLog[]> {
+  const address = [...new Set(configs.map(config => config.address))];
+  const logs: TaggedHistoryLog[] = [];
+  const positions = new Set<string>();
+  const blocks = new Set<bigint>();
+  for (const { fromBlock, toBlock } of windows) {
+    // One request per range across all three contracts. Fail closed on ambiguous batches.
+    const batch: (RawHistoryLog & { eventName?: string })[] = await client.getLogs({
+      address, events: historyEvents, fromBlock, toBlock, strict: true
+    });
+    // Multi-event filters include other auctions. Only matching logs consume timeline slots.
+    if (batch.length >= MAX_BATCH_LOGS) throw new Error("Historical batch limit");
+    for (const log of batch) {
+      if (log.args?.auctionId !== auctionId) continue;
+      const config = configs.find(c => c.eventName === log.eventName && c.address.toLowerCase() === log.address?.toLowerCase());
+      const key = `${log.blockNumber}:${log.logIndex}`;
+      if (!config || log.removed || typeof log.blockNumber !== "bigint" ||
+          log.blockNumber < fromBlock || log.blockNumber > toBlock || realLogIndex(log) === undefined ||
+          positions.has(key) || logs.length >= available) throw new Error("Invalid historical log");
+      positions.add(key);
+      blocks.add(log.blockNumber);
+      if (blocks.size > MAX_OLDER_BLOCKS) throw new Error("Historical block limit");
+      logs.push({ ...log, eventName: config.eventName, kind: config.kind, source: config.source, fallbackIndex: logs.length });
+    }
+  }
+  return logs;
+}
+
 async function readHistoryLogs({
   client,
   deployment,
   head,
+  auction,
+  records,
   auctionId
 }: {
   client: PublicClient;
   deployment: DeploymentFile;
   head?: bigint;
+  auction: SerializedAuction;
+  records: Promise<BidRecordReadResult>;
   auctionId: bigint;
 }): Promise<EventReadResult> {
   const eventConfigs: HistoryEventConfig[] = [
@@ -405,6 +480,21 @@ async function readHistoryLogs({
   const bidResult = results[1];
   if (head !== undefined && results[0].totalLogCount !== 1) {
     warnings.push("The recent event window does not establish a complete auction timeline.");
+    const page = await records;
+    if (head >= EVENT_WINDOW_BLOCKS && page.readSucceeded && !page.hasMoreBids && !results.some(r => r.warning) &&
+        totalLogCount < MAX_HISTORY_EVENTS && results[0].totalLogCount === 0) {
+      const windows = olderWindows(head, auction, page.bids);
+      if (windows.length) {
+        try {
+          const older = await readOlderLogs(client, eventConfigs, auctionId, windows, MAX_HISTORY_EVENTS - totalLogCount);
+          logs.unshift(...older.sort(sortChronologically));
+          bidResult.bidLogs = [...older.filter(log => log.kind === "bid-placed"), ...(bidResult.bidLogs ?? [])];
+          warnings.push("Only selected older blocks were checked. Events between windows may be missing.");
+        } catch {
+          warnings.push("Older events could not be verified. Only the recent window is shown.");
+        }
+      }
+    }
   }
   if (totalLogCount > MAX_HISTORY_EVENTS) {
     warnings.push(`Auction timeline is limited to the first ${MAX_HISTORY_EVENTS} logs returned by the RPC.`);
@@ -608,9 +698,10 @@ export async function readAuctionHistory({
     /^(0|[1-9][0-9]{0,77})$/.test(auction.readBlockNumber) ? BigInt(auction.readBlockNumber) : undefined;
   const scan = before === undefined && (!sepolia || head !== undefined);
   if (sepolia && head === undefined) warnings.push("Block reference unavailable. Showing recorded bids without event links.");
+  const records = readBidRecords({ client, deployment, auctionId, before, head });
   const [bidRecordResult, eventResult] = await Promise.all([
-    readBidRecords({ client, deployment, auctionId, before, head }),
-    scan ? readHistoryLogs({ client, deployment, auctionId, head }) : Promise.resolve<EventReadResult>({ logs: [] })
+    records,
+    scan ? readHistoryLogs({ client, deployment, auctionId, auction, records, head }) : Promise.resolve<EventReadResult>({ logs: [] })
   ]);
 
   if (bidRecordResult.warning) warnings.push(bidRecordResult.warning);
