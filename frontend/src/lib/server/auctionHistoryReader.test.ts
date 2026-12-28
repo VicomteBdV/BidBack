@@ -170,6 +170,169 @@ describe("Base Sepolia history", () => {
     });
 
   const extension = { ...log, logIndex: 1, args: { auctionId: 1n, newEndTime: 200n, extensionsUsed: 1n } };
+  describe("selected older windows", () => {
+    const fork = 1792605600n;
+    const oldBid = { ...record, timestamp: fork - 200n };
+    const oldLog = { ...log, eventName: "BidPlaced", blockNumber: 400n, args: { ...oldBid, auctionId: 1n } };
+    const oldBlock = { ...block, number: 400n, timestamp: oldBid.timestamp };
+
+    function historical(batch: unknown[], overrides: MockClientOptions = {}) {
+      const options = setup({ bidRecords: [oldBid], eventLogs: {}, ...overrides }, oldBlock);
+      const getLogs = vi.fn(async (_: { fromBlock: bigint; toBlock: bigint }) => batch);
+      Object.assign(options.client, { getLogs });
+      return { ...options, getLogs, auction: { ...auction, chainTimestamp: String(fork + 100n), startTime: String(fork - 220n) } };
+    }
+
+    it("finds pre-Denim bids and extensions, filters other auctions and never implies full coverage", async () => {
+      const options = historical([
+        { ...extension, eventName: "AuctionExtended", blockNumber: 400n },
+        ...Array.from({ length: 250 }, (_, logIndex) => ({
+          ...oldLog, logIndex, args: { ...oldLog.args, auctionId: 2n }, transactionHash: txHash("c")
+        })),
+        oldLog
+      ]);
+      const result = await readAuctionHistory(options);
+      expect(options.getLogs).toHaveBeenCalledTimes(1);
+      expect(options.getLogs.mock.calls[0][0]).toMatchObject({
+        fromBlock: 301n, toBlock: 500n, strict: true,
+        address: [deployment.contracts.auctionHouse, deployment.contracts.escrowVault, deployment.contracts.distributionVault]
+      });
+      expect(options.client.getBlock).toHaveBeenCalledTimes(1);
+      expect(result.bids[0]).toMatchObject({ transactionHash: txHash("a"), blockNumber: "400" });
+      expect(result.events.map(event => event.kind)).toEqual(["bid-placed", "auction-extended"]);
+      expect(result.events.map(event => event.transactionHash)).toEqual([txHash("a"), txHash("a")]);
+      expect(result.partial).toBe(true);
+      expect(result.warnings.join(" ")).toContain("between windows");
+    });
+
+    it("bounds and separates ranges even for many sparse post-Denim bids", async () => {
+      const bidRecords = Array.from({ length: 10 }, (_, i) => ({ ...record, timestamp: fork + BigInt(100 * i) }));
+      const options = historical([], { bidRecords });
+      const result = await readAuctionHistory({ ...options, auction: {
+        ...options.auction, readBlockNumber: "10000", chainTimestamp: String(fork + 1000n)
+      } });
+      const calls = options.getLogs.mock.calls.map(([request]) => request);
+      expect(calls).toHaveLength(4);
+      expect(calls[0].fromBlock).toBe(4901n);
+      for (const [i, range] of calls.entries()) {
+        expect(range.toBlock - range.fromBlock).toBeLessThanOrEqual(199n);
+        expect(range.toBlock <= 9800n && range.fromBlock >= 0n && range.fromBlock <= range.toBlock).toBe(true);
+        expect(calls.slice(0, i).every(prev => prev.toBlock < range.fromBlock || prev.fromBlock > range.toBlock)).toBe(true);
+      }
+      expect(result.bids).toHaveLength(10);
+      expect(result.partial).toBe(true);
+      expect(options.client.getBlock).not.toHaveBeenCalled();
+    });
+
+    it("reconciles the auction #2 cap sequence without inferring links from the archived amounts", async () => {
+      // Only the cap sequence and bidder roles come from canonical-base-sepolia.json.
+      // Times, addresses, block numbers and hashes are synthetic.
+      const bids = [12n, 15n, 30n].map((cap, i) => bidRecord(
+        i === 1 ? testAddresses.secondBidder : testAddresses.primaryBidder,
+        cap * 10n ** 15n, fork - 200n + BigInt(2 * i)
+      ));
+      const logs = bids.map((bid, i) => ({
+        ...oldLog, blockNumber: 400n + BigInt(i), transactionHash: txHash(String(i + 1)),
+        blockHash: txHash(String(i + 4)), args: { auctionId: 2n, bidder: bid.bidder, amount: bid.amount }
+      }));
+      const options = historical([...logs].reverse(), { bidRecords: bids });
+      vi.mocked(options.client.getBlock).mockImplementation(async request => {
+        const i = Number(request?.blockNumber) - 400;
+        return {
+          number: logs[i].blockNumber, hash: logs[i].blockHash, timestamp: bids[i].timestamp,
+          transactions: [logs[i].transactionHash]
+        } as unknown as Awaited<ReturnType<PublicClient["getBlock"]>>;
+      });
+      const input = { ...options, auctionId: 2n, auction: { ...options.auction, auctionId: "2", bidCount: "3" } };
+      const result = await readAuctionHistory(input);
+      expect(result.bids.map(bid => bid.transactionHash)).toEqual(logs.map(log => log.transactionHash));
+      expect(result.events.map(event => event.transactionHash)).toEqual(logs.map(log => log.transactionHash));
+      expect(result.partial).toBe(true);
+      options.getLogs.mockResolvedValue([logs[0], logs[2]]);
+      const incomplete = await readAuctionHistory(input);
+      expect(incomplete.bids.map(bid => bid.amount)).toEqual(bids.map(bid => String(bid.amount)));
+      for (const log of logs) expect(JSON.stringify(incomplete)).not.toContain(log.transactionHash);
+    });
+
+    it.each([
+      { removed: true }, { blockNumber: 501n }, { address: deployment.contracts.escrowVault },
+      { transactionIndex: 1 }, { blockHash: txHash("f") }, { args: { ...oldLog.args, amount: 11n } }
+    ])("keeps the bid and hides unverified historical hashes %#", async change => {
+      const result = await readAuctionHistory(historical([{ ...oldLog, ...change }]));
+      expect(result.bids[0].amount).toBe("10");
+      expect(result.partial).toBe(true);
+      expect(JSON.stringify(result)).not.toContain(txHash("a"));
+    });
+
+    it("rejects duplicate positions and bounds extra block lookups", async () => {
+      for (const batch of [[oldLog, oldLog], Array.from({ length: 17 }, (_, i) => ({
+        ...oldLog, blockNumber: 400n + BigInt(i)
+      }))]) {
+        const options = historical(batch);
+        const result = await readAuctionHistory(options);
+        expect(options.client.getBlock).not.toHaveBeenCalled();
+        expect(result.events).toEqual([]);
+        expect(result.partial).toBe(true);
+      }
+    });
+
+    function mixed() {
+      const recentBid = { ...record, amount: 20n, timestamp: fork + 80n };
+      const recentLog = {
+        ...log, blockNumber: 900n, args: { ...recentBid, auctionId: 1n },
+        transactionHash: txHash("c"), blockHash: txHash("d")
+      };
+      const options = historical([oldLog], { eventLogs: { BidPlaced: [recentLog] }, bidRecords: [oldBid, recentBid] });
+      vi.mocked(options.client.getBlock).mockImplementation(async request => {
+        const data = request?.blockNumber === 400n ? oldBlock : {
+          ...block, number: 900n, timestamp: recentBid.timestamp, hash: txHash("d"), transactions: [txHash("c")]
+        };
+        return data as unknown as Awaited<ReturnType<PublicClient["getBlock"]>>;
+      });
+      return options;
+    }
+
+    it("verifies the entire sequence across historical and recent blocks", async () => {
+      const options = mixed();
+      const result = await readAuctionHistory(options);
+      expect(result.bids.map(bid => bid.transactionHash)).toEqual([txHash("a"), txHash("c")]);
+      expect(result.events.map(event => event.transactionHash)).toEqual([txHash("a"), txHash("c")]);
+      expect(options.client.getBlock).toHaveBeenCalledTimes(2);
+      expect(result.partial).toBe(true);
+    });
+
+    it("discards earlier batches on a later failure and keeps the recent event without a bid link", async () => {
+      const options = mixed();
+      options.auction.startTime = String(fork - 800n);
+      options.getLogs.mockImplementation(async ({ fromBlock }) => {
+        if (fromBlock === 301n) return [oldLog];
+        throw new Error("provider details");
+      });
+      const result = await readAuctionHistory(options);
+      expect(options.getLogs).toHaveBeenCalledTimes(2);
+      expect(options.client.getBlock).toHaveBeenCalledTimes(1);
+      expect(result.events).toHaveLength(1);
+      expect(result.events[0].blockNumber).toBe("900");
+      expect(result.bids).toHaveLength(2);
+      expect(JSON.stringify(result)).not.toContain(txHash("a"));
+      expect(JSON.stringify(result)).not.toContain(txHash("c"));
+      expect(JSON.stringify(result)).not.toContain("provider details");
+      expect(result.partial).toBe(true);
+    });
+
+    it("skips recovery on pagination and failed or incomplete canonical reads", async () => {
+      const options = historical([]);
+      await readAuctionHistory({ ...options, before: 1n });
+      expect(options.getLogs).not.toHaveBeenCalled();
+      for (const overrides of [{ failBidRecords: true }, { bidCount: 201n, getBid: () => oldBid },
+        { failEventNames: ["BidPlaced"] }]) {
+        const incomplete = historical([], overrides);
+        await readAuctionHistory(incomplete);
+        expect(incomplete.getLogs).not.toHaveBeenCalled();
+      }
+    });
+  });
+
   it.each([{ failBidRecords: true }, { failEventNames: ["BidPlaced"] }])(
     "redacts the same transaction on extension and related events %#", async failure => {
       const result = await readAuctionHistory(setup({
