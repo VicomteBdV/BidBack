@@ -43,6 +43,20 @@ describe("auctionEventReader", () => {
       wallet: testAddresses.primaryBidder, nextAuctionId: 8n, limit: 3, requestedLimit: 3, head: 1000n
     };
 
+    it("drains outstanding event reads before fallback on RPC failure", async () => {
+      let completed = 0;
+      const client = mockClient(async ({ eventName }) => {
+        if (eventName === "BidPlaced") throw new Error("RPC unavailable");
+        await new Promise(resolve => setTimeout(resolve, 5));
+        completed++;
+        return [];
+      });
+      const result = await discoverWalletActivityAuctionIds({ ...options, client });
+      expect(completed).toBe(3);
+      expect(result.ids).toEqual([7n, 6n, 5n]);
+      expect(result.discovery.strategy).toBe("bounded-fallback");
+    });
+
     it.each([undefined, -1n])("requires a reference block before any RPC read (%s)", async head => {
       const client = mockClient(() => []);
       await expect(discoverWalletActivityAuctionIds({ ...options, client, head })).rejects.toThrow("Missing wallet activity block");

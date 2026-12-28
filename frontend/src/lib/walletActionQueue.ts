@@ -17,7 +17,7 @@ export type WalletAuctionPosition = {
   rewardClaimed: boolean;
   sellerCredit?: string;
   protocolFeeCredit?: string;
-  auctionFeeRecipient: `0x${string}`;
+  auctionFeeRecipient?: `0x${string}`;
   isAuctionFeeRecipient: boolean;
 };
 
