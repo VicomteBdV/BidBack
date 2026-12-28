@@ -9,6 +9,8 @@ export const MAX_WALLET_ACTIVITY_EVENT_LIMIT = 500;
 type AuctionEventName = "AuctionCreated" | "BidPlaced" | "AuctionFinalized" | "NFTClaimed";
 
 type AuctionEventLog = {
+  address?: Address;
+  removed?: boolean;
   args?: {
     auctionId?: bigint;
   };
@@ -89,87 +91,59 @@ function fallbackAuctionIdsFromNextId(nextAuctionId: bigint, limit: number) {
   return ids;
 }
 
-async function getAuctionHouseEvents({
-  client,
-  deployment,
+type DiscoverySource = {
+  client: PublicClient;
+  deployment: DeploymentFile;
+  nextAuctionId: bigint;
+  head?: bigint;
+};
+
+function eventRange({ deployment, head }: DiscoverySource) {
+  if (deployment.chainId !== 84532) return { fromBlock: 0n, toBlock: "latest" as const };
+  if (typeof head !== "bigint" || head < 0n) throw new Error("Missing wallet activity block");
+  return { fromBlock: head > 199n ? head - 199n : 0n, toBlock: head };
+}
+
+async function getAuctionHouseEvents(source: DiscoverySource, {
   eventName,
   args
 }: {
-  client: PublicClient;
-  deployment: DeploymentFile;
   eventName: AuctionEventName;
   args?: Record<string, unknown>;
 }) {
-  const eventClient = client as unknown as EventCapableClient;
+  const eventClient = source.client as unknown as EventCapableClient;
+  const { fromBlock, toBlock } = eventRange(source);
+  const address = source.deployment.contracts.auctionHouse;
 
-  return (await eventClient.getContractEvents({
-    address: deployment.contracts.auctionHouse,
+  const logs = (await eventClient.getContractEvents({
+    address,
     abi: auctionHouseAbi,
     eventName,
     args,
-    fromBlock: 0n,
-    toBlock: "latest"
+    fromBlock,
+    toBlock
   })) as AuctionEventLog[];
+  if (typeof toBlock === "bigint" && logs.some(log =>
+    log.removed || (log.address !== undefined && log.address.toLowerCase() !== address.toLowerCase()) ||
+    typeof log.blockNumber !== "bigint" || log.blockNumber < fromBlock || log.blockNumber > toBlock ||
+    typeof log.args?.auctionId !== "bigint" || log.args.auctionId < 1n || log.args.auctionId >= source.nextAuctionId ||
+    !Number.isSafeInteger(normalizeLogIndex(log.logIndex, -1)) || normalizeLogIndex(log.logIndex, -1) < 0
+  )) throw new Error("Invalid wallet activity event window");
+  return logs;
 }
 
-export async function discoverCreatedAuctionIds({
-  client,
-  deployment,
-  nextAuctionId,
-  limit
-}: {
-  client: PublicClient;
-  deployment: DeploymentFile;
-  nextAuctionId: bigint;
-  limit: number;
-}) {
-  const logs = await getAuctionHouseEvents({
-    client,
-    deployment,
-    eventName: "AuctionCreated"
-  });
-
-  return newestUniqueAuctionIds(logs, nextAuctionId, limit);
+export async function discoverCreatedAuctionIds(source: DiscoverySource & { limit: number }) {
+  const logs = await getAuctionHouseEvents(source, { eventName: "AuctionCreated" });
+  return newestUniqueAuctionIds(logs, source.nextAuctionId, source.limit);
 }
 
-async function discoverWalletScopedAuctionIds({
-  client,
-  deployment,
-  nextAuctionId,
-  wallet,
-  limit
-}: {
-  client: PublicClient;
-  deployment: DeploymentFile;
-  nextAuctionId: bigint;
-  wallet: Address;
-  limit: number;
-}) {
+async function discoverWalletScopedAuctionIds(source: DiscoverySource & { wallet: Address; limit: number }) {
+  const { wallet, nextAuctionId, limit } = source;
   const logs = await Promise.all([
-    getAuctionHouseEvents({
-      client,
-      deployment,
-      eventName: "AuctionCreated",
-      args: { seller: wallet }
-    }),
-    getAuctionHouseEvents({
-      client,
-      deployment,
-      eventName: "BidPlaced",
-      args: { bidder: wallet }
-    }),
-    getAuctionHouseEvents({
-      client,
-      deployment,
-      eventName: "AuctionFinalized",
-      args: { winner: wallet }
-    }),
-    getAuctionHouseEvents({
-      client,
-      deployment,
-      eventName: "NFTClaimed",
-      args: { claimant: wallet }
-    })
+    getAuctionHouseEvents(source, { eventName: "AuctionCreated", args: { seller: wallet } }),
+    getAuctionHouseEvents(source, { eventName: "BidPlaced", args: { bidder: wallet } }),
+    getAuctionHouseEvents(source, { eventName: "AuctionFinalized", args: { winner: wallet } }),
+    getAuctionHouseEvents(source, { eventName: "NFTClaimed", args: { claimant: wallet } })
   ]);
 
   return newestUniqueAuctionIds(logs.flat(), nextAuctionId, limit);
@@ -185,21 +159,12 @@ function boundedWarning(nextAuctionId: bigint, limit: number, prefix: string) {
   return prefix;
 }
 
-export async function discoverWalletActivityAuctionIds({
-  client,
-  deployment,
-  nextAuctionId,
-  wallet,
-  limit,
-  requestedLimit
-}: {
-  client: PublicClient;
-  deployment: DeploymentFile;
-  nextAuctionId: bigint;
+export async function discoverWalletActivityAuctionIds(source: DiscoverySource & {
   wallet: Address;
   limit: number;
   requestedLimit: number;
 }): Promise<AuctionIdDiscoveryResult> {
+  const { nextAuctionId, limit, requestedLimit } = source;
   if (nextAuctionId <= 1n) {
     return {
       ids: [],
@@ -212,16 +177,22 @@ export async function discoverWalletActivityAuctionIds({
     };
   }
 
+  const bounded = eventRange(source).toBlock !== "latest";
+  const newest = bounded ? fallbackAuctionIdsFromNextId(nextAuctionId, limit) : [];
   try {
-    const walletScopedIds = await discoverWalletScopedAuctionIds({
-      client,
-      deployment,
-      nextAuctionId,
-      wallet,
-      limit
-    });
+    const walletScopedIds = await discoverWalletScopedAuctionIds(source);
 
     if (walletScopedIds.length > 0) {
+      if (walletScopedIds.length < newest.length) {
+        const ids = [...new Set([...walletScopedIds, ...newest])].slice(0, limit);
+        return {
+          ids,
+          discovery: {
+            strategy: "bounded-fallback", limit, requestedLimit, returnedIds: ids.length,
+            warning: "Recent wallet events were supplemented with the newest auctions. Older activity may be missing."
+          }
+        };
+      }
       return {
         ids: walletScopedIds,
         discovery: {
@@ -237,14 +208,18 @@ export async function discoverWalletActivityAuctionIds({
       };
     }
 
-    const generalEventIds = await discoverCreatedAuctionIds({
-      client,
-      deployment,
-      nextAuctionId,
-      limit
-    });
+    const generalEventIds = await discoverCreatedAuctionIds(source);
 
     if (generalEventIds.length > 0) {
+      if (newest.some((id, i) => id !== generalEventIds[i])) {
+        return {
+          ids: newest,
+          discovery: {
+            strategy: "bounded-fallback", limit, requestedLimit, returnedIds: newest.length,
+            warning: boundedWarning(nextAuctionId, limit, "Recent creation events were incomplete. Checked the newest auctions instead.")
+          }
+        };
+      }
       return {
         ids: generalEventIds,
         discovery: {

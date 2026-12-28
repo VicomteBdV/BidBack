@@ -37,6 +37,63 @@ function mockClient(handler: (request: MockEventRequest) => MockEventLog[] | Pro
 }
 
 describe("auctionEventReader", () => {
+  describe("Base Sepolia wallet activity", () => {
+    const options = {
+      deployment: { ...localDeploymentFixture, chainId: 84532 },
+      wallet: testAddresses.primaryBidder, nextAuctionId: 8n, limit: 3, requestedLimit: 3, head: 1000n
+    };
+
+    it.each([undefined, -1n])("requires a reference block before any RPC read (%s)", async head => {
+      const client = mockClient(() => []);
+      await expect(discoverWalletActivityAuctionIds({ ...options, client, head })).rejects.toThrow("Missing wallet activity block");
+      await expect(discoverCreatedAuctionIds({ ...options, client, head })).rejects.toThrow("Missing wallet activity block");
+      expect(client.getContractEvents).not.toHaveBeenCalled();
+    });
+
+    it.each([[0n, 0n], [199n, 0n], [200n, 1n], [1000n, 801n]])(
+      "anchors both event scopes to the same inclusive window at %s", async (head, fromBlock) => {
+        const client = mockClient(({ args }) => args ? [] : [eventLog(7n, head), eventLog(6n, fromBlock)]);
+        const result = await discoverWalletActivityAuctionIds({ ...options, head, client, limit: 2 });
+        expect(client.getContractEvents).toHaveBeenCalledTimes(5);
+        for (const [request] of vi.mocked(client.getContractEvents).mock.calls) {
+          expect(request).toMatchObject({ address: options.deployment.contracts.auctionHouse, fromBlock, toBlock: head });
+        }
+        expect(result.ids).toEqual([7n, 6n]);
+        expect(result.discovery.strategy).toBe("general-event-window");
+      }
+    );
+
+    it("keeps older matching IDs ahead of unique recent IDs within budget", async () => {
+      const client = mockClient(({ eventName }) => eventName === "BidPlaced"
+        ? [eventLog(1n, 1000n), eventLog(7n, 900n), eventLog(1n, 801n)] : []);
+      const result = await discoverWalletActivityAuctionIds({ ...options, client });
+      expect(result.ids).toEqual([1n, 7n, 6n]);
+      expect(result.discovery).toMatchObject({ strategy: "bounded-fallback", returnedIds: 3, limit: 3 });
+      expect(result.discovery.warning).toContain("Older activity may be missing");
+      expect(client.getContractEvents).toHaveBeenCalledTimes(4);
+    });
+
+    it.each([[7n], [7n, 5n, 4n]])("repairs sparse creation windows beginning at %s", async (...ids) => {
+      const client = mockClient(({ args }) => args ? [] : ids.map(id => eventLog(id, 900n + id)));
+      const result = await discoverWalletActivityAuctionIds({ ...options, client });
+      expect(result.ids).toEqual([7n, 6n, 5n]);
+      expect(result.discovery.strategy).toBe("bounded-fallback");
+      expect(result.discovery.warning).toContain("incomplete");
+      expect(client.getContractEvents).toHaveBeenCalledTimes(5);
+    });
+
+    it.each([
+      { removed: true }, { address: testAddresses.seller }, { blockNumber: 800n }, { blockNumber: 1001n },
+      { logIndex: -1 }, { logIndex: 1.5 }, { args: { auctionId: 0n } }, { args: { auctionId: 8n } }
+    ])("rejects invalid window metadata and falls back without more event calls %#", async change => {
+      const client = mockClient(({ eventName }) => eventName === "BidPlaced" ? [{ ...eventLog(1n, 900n), ...change }] : []);
+      const result = await discoverWalletActivityAuctionIds({ ...options, client });
+      expect(result.ids).toEqual([7n, 6n, 5n]);
+      expect(result.discovery.warning).toContain("event scan failed");
+      expect(client.getContractEvents).toHaveBeenCalledTimes(4);
+    });
+  });
+
   it("normalizes wallet activity limits", () => {
     expect(normalizeWalletActivityEventLimit(undefined)).toBe(100);
     expect(normalizeWalletActivityEventLimit("10")).toBe(10);

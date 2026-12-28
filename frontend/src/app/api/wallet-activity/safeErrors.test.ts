@@ -26,6 +26,7 @@ vi.mock("@/lib/server/auctionReader", async (importOriginal) => ({
 const realReader = await vi.importActual<typeof import("@/lib/server/auctionReader")>("@/lib/server/auctionReader");
 const deployment = { ...localDeploymentFixture, chainId: 84532 };
 const wallet = testAddresses.primaryBidder;
+const snapshot = { number: 42n, timestamp: 1780007300n };
 const fakeRpcUrl = "https://FAKE_USER:FAKE_PASSWORD@rpc.example.invalid/private-path/FAKE_SECRET?apiKey=FAKE_QUERY_SECRET";
 const forbidden = ["FAKE_USER", "FAKE_PASSWORD", "rpc.example.invalid", "private-path", "FAKE_SECRET", "FAKE_QUERY_SECRET"];
 const internalWarning = "ETH settlement is not confirmed.";
@@ -212,13 +213,52 @@ describe("wallet activity GET public diagnostics", () => {
     });
   }
 
+  it.each([{ number: -1n, timestamp: 1n }, { number: 42n, timestamp: -1n }])(
+    "stops before contract and event reads on an invalid reference %#", async invalid => {
+      const f = readerClient();
+      f.getBlock.mockResolvedValueOnce(invalid);
+      const { response, body } = await request();
+      expect(response.status).toBe(503);
+      expect(body).toEqual({ error: publicErrors.global });
+      expect(f.readContract).not.toHaveBeenCalled();
+      expect(f.getContractEvents).not.toHaveBeenCalled();
+    }
+  );
+
+  it("pins all fallback reads and drains failed positions before the next batch", async () => {
+    const f = readerClient({ nextAuctionId: 6n, eventMode: "empty", fail: r => r.functionName === "capOf" });
+    f.getBlock.mockResolvedValueOnce({ ...snapshot, number: 1000n });
+    const read = f.readContract.getMockImplementation()!;
+    let active = 0, peak = 0;
+    f.readContract.mockImplementation(async r => {
+      peak = Math.max(peak, ++active);
+      try {
+        if (r.functionName !== "capOf") await new Promise(resolve => setTimeout(resolve, 1));
+        return await read(r);
+      } finally { active--; }
+    });
+    const { response, body } = await request();
+    expect(response.status).toBe(200);
+    expect(body.count).toBe(5);
+    expect(body.activity.actionQueue.partial).toBe(true);
+    expect(body.activity.sellerProceedsAvailable).toBe("123");
+    expect(f.getBlock).toHaveBeenCalledTimes(1);
+    expect(f.getContractEvents).toHaveBeenCalledTimes(5);
+    for (const [q] of f.getContractEvents.mock.calls) expect(q).toMatchObject({ fromBlock: 801n, toBlock: 1000n });
+    expect(mocks.auctionsByIds.mock.calls.map(([ids]) => ids)).toEqual([[5n, 4n], [3n, 2n], [1n]]);
+    expect(f.readContract).toHaveBeenCalledTimes(38);
+    for (const [q] of f.readContract.mock.calls) expect(q.blockNumber).toBe(1000n);
+    expect(peak).toBeLessThanOrEqual(10);
+    expect(active).toBe(0);
+  });
+
   it("preserves the complete nominal JSON schema, positions, credits and discovery reads", async () => {
     const f = readerClient();
     const { response, body } = await request();
     expect(response.status).toBe(200);
     expect(body).toEqual(expectedNominalBody());
     expect(mocks.auctionsByIds).toHaveBeenCalledWith([2n, 1n], {
-      client: f.client, deployment, includeNftMetadata: false
+      client: f.client, deployment, snapshot, includeNftMetadata: false
     });
     expect(f.getBlock).toHaveBeenCalledWith({ blockTag: "latest" });
     expect(f.readContract).toHaveBeenCalledWith(expect.objectContaining({ functionName: "getAuction", args: [2n], blockNumber: 42n }));
@@ -277,7 +317,7 @@ describe("wallet activity GET public diagnostics", () => {
     const { response, body } = await request();
     expect(response.status).toBe(200);
     expect(body).toEqual(expectedNominalBody());
-    expect(f.readContract).toHaveBeenCalledWith(expect.objectContaining({ functionName: "feeRecipient" }));
+    expect(f.readContract).toHaveBeenCalledWith(expect.objectContaining({ functionName: "feeRecipient", blockNumber: 42n }));
   });
 
   it("uses a safe position error when both fee-recipient reads fail", async () => {
@@ -298,7 +338,7 @@ describe("real wallet event discovery through HTTP composition", () => {
     const warning = `${publicErrors.discovery} Results are limited to 2 newest auction IDs out of 5 known auctions.`;
     expect(response.status).toBe(200);
     expect(body.discovery).toEqual({ strategy: "bounded-fallback", limit: 2, requestedLimit: 2, returnedIds: 2, warning });
-    expect(mocks.auctionsByIds).toHaveBeenCalledWith([5n, 4n], { client: f.client, deployment, includeNftMetadata: false });
+    expect(mocks.auctionsByIds).toHaveBeenCalledWith([5n, 4n], { client: f.client, deployment, snapshot, includeNftMetadata: false });
     expect(body.count).toBe(2);
     expect(body.activity.actionQueue.auctionActions.map((item) => item.auctionId)).toEqual(["4", "5"]);
     expect(body.activity.warnings).toEqual([warning]);
@@ -351,7 +391,11 @@ describe("real wallet event discovery through HTTP composition", () => {
       partial: false, warnings: [], availableActionCount: 2, relatedAuctionCount: 0 });
     expect(body.activity).toMatchObject({ sellerProceedsAvailable: "123", protocolFeesAvailable: "456", hasActivity: true });
     expect(f.getContractEvents).not.toHaveBeenCalled();
-    expect(f.getBlock).not.toHaveBeenCalled();
+    expect(f.getBlock).toHaveBeenCalledTimes(1);
+    expect(mocks.auctionsByIds).not.toHaveBeenCalled();
+    expect(f.readContract.mock.calls.map(([r]) => [r.functionName, r.blockNumber])).toEqual([
+      ["nextAuctionId", 42n], ["sellerCredits", 42n], ["protocolFeeCredits", 42n]
+    ]);
   });
 });
 
@@ -369,7 +413,10 @@ describe("extra composition coverage using actual G-1 optional auction reads", (
     ["sellerCredits", "sellerWalletCredit", "Unable to read seller wallet credit."]
   ] as const)("keeps block-pinned %s diagnostics safe while route positions and credits remain healthy", async (functionName, group, warning) => {
     includeOptionalReads();
-    const f = readerClient({ error: failures[1].create(), fail: (entry) => entry.functionName === functionName && entry.blockNumber === 42n });
+    // Only the two optional reads fail. The route now also pins its global credit.
+    let optionalReads = 0;
+    const f = readerClient({ error: failures[1].create(), fail: (entry) =>
+      entry.functionName === functionName && entry.blockNumber === 42n && ++optionalReads <= 2 });
     const { response, body } = await request();
     expect(response.status).toBe(200);
     const baseAuctions = await mocks.auctionsByIds.mock.results[0].value as Awaited<ReturnType<typeof realReader.readAuctionsByIds>>;
