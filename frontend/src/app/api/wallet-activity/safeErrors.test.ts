@@ -312,16 +312,41 @@ describe("wallet activity GET public diagnostics", () => {
     expect(body.activity.actionQueue.globalActions).toEqual(expectedNominalBody().activity.actionQueue.globalActions);
   });
 
-  it("keeps the legacy fee-recipient fallback working without exposing the first failed read", async () => {
-    const f = readerClient({ fail: ({ functionName }) => functionName === "getAuctionFeeRecipient" });
+  it("keeps verified claims without substituting the current recipient for a missing snapshot", async () => {
+    const f = readerClient({ fail: ({ functionName, args }) =>
+      functionName === "getAuctionFeeRecipient" && args?.[0] === 1n });
     const { response, body } = await request();
     expect(response.status).toBe(200);
-    expect(body).toEqual(expectedNominalBody());
-    expect(f.readContract).toHaveBeenCalledWith(expect.objectContaining({ functionName: "feeRecipient", blockNumber: 42n }));
+    expect(f.readContract).not.toHaveBeenCalledWith(expect.objectContaining({ functionName: "feeRecipient" }));
+    expect(body.activity.warnings).toEqual(["Auction #1: Unable to read auction fee recipient snapshot."]);
+    expect(body.activity.actionQueue.partial).toBe(true);
+    const rows = body.activity.actionQueue.auctionActions;
+    expect(rows.find(row => row.auctionId === "1")?.roles).not.toContain("fee-recipient");
+    expect(rows.find(row => row.auctionId === "2")?.roles).toContain("fee-recipient");
+    expect(body.activity).toMatchObject({ claimableRefunds: 2, claimableRewards: 2,
+      totalRefundableAmount: "3200", totalRewardEntitlement: "150", protocolFeesAvailable: "456" });
   });
 
-  it("uses a safe position error when both fee-recipient reads fail", async () => {
-    readerClient({ fail: ({ functionName }) => ["getAuctionFeeRecipient", "feeRecipient"].includes(functionName) });
+  it("bounds reads and preserves global credits even with no verified fee roles", async () => {
+    const f = readerClient({ eventMode: "empty", fail: r => r.functionName === "getAuctionFeeRecipient" });
+    const { response, body } = await request();
+    expect(response.status).toBe(200);
+    expect(f.getBlock).toHaveBeenCalledTimes(1);
+    expect(f.getContractEvents).toHaveBeenCalledTimes(5);
+    expect(f.readContract).toHaveBeenCalledTimes(17);
+    expect(body.activity.actionQueue.auctionActions.map(row => row.roles)).toEqual([
+      ["seller", "bidder"], ["seller", "bidder"]
+    ]);
+    const [seller, fees] = body.activity.actionQueue.globalActions;
+    expect(seller).toEqual(expectedNominalBody().activity.actionQueue.globalActions[0]);
+    expect(fees).toMatchObject({ kind: "withdrawProtocolFees", amount: "456" });
+    expect(fees).not.toHaveProperty("targetAuctionId");
+    expect(fees).not.toHaveProperty("href");
+    expect(body.activity.actionQueue.partial).toBe(true);
+  });
+
+  it("uses a safe position error when the snapshot and vault reads fail", async () => {
+    readerClient({ fail: ({ functionName }) => ["getAuctionFeeRecipient", "capOf"].includes(functionName) });
     const { response, body } = await request();
     expect(response.status).toBe(200);
     expect(body.activity.warnings).toEqual([`Auction #2: ${publicErrors.position}`, `Auction #1: ${publicErrors.position}`]);

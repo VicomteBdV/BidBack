@@ -139,14 +139,19 @@ export async function discoverCreatedAuctionIds(source: DiscoverySource & { limi
 
 async function discoverWalletScopedAuctionIds(source: DiscoverySource & { wallet: Address; limit: number }) {
   const { wallet, nextAuctionId, limit } = source;
-  const logs = await Promise.all([
+  // Finish all four queries before starting fallback reads on a partial failure.
+  const reads = await Promise.allSettled([
     getAuctionHouseEvents(source, { eventName: "AuctionCreated", args: { seller: wallet } }),
     getAuctionHouseEvents(source, { eventName: "BidPlaced", args: { bidder: wallet } }),
     getAuctionHouseEvents(source, { eventName: "AuctionFinalized", args: { winner: wallet } }),
     getAuctionHouseEvents(source, { eventName: "NFTClaimed", args: { claimant: wallet } })
   ]);
 
-  return newestUniqueAuctionIds(logs.flat(), nextAuctionId, limit);
+  const logs = reads.flatMap(read => {
+    if (read.status === "rejected") throw read.reason;
+    return read.value;
+  });
+  return newestUniqueAuctionIds(logs, nextAuctionId, limit);
 }
 
 function boundedWarning(nextAuctionId: bigint, limit: number, prefix: string) {

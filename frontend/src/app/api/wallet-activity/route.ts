@@ -80,7 +80,7 @@ async function readAuctionFeeRecipient({
   blockNumber
 }: ReadContext & {
   auction: SerializedAuction;
-}): Promise<Address> {
+}): Promise<Address | undefined> {
   try {
     return (await client.readContract({
       blockNumber,
@@ -90,6 +90,8 @@ async function readAuctionFeeRecipient({
       args: [BigInt(auction.auctionId)]
     })) as Address;
   } catch {
+    // The global recipient can change after creation. It cannot prove a historical role.
+    if (deployment.chainId === 84532) return undefined;
     return (await client.readContract({
       blockNumber,
       address: deployment.contracts.auctionHouse,
@@ -109,7 +111,7 @@ async function readWalletPosition({
 }: ReadContext & {
   auction: SerializedAuction;
   wallet: Address;
-  auctionFeeRecipient: Address;
+  auctionFeeRecipient: Address | undefined;
 }): Promise<WalletAuctionPosition> {
   const auctionId = BigInt(auction.auctionId);
 
@@ -164,7 +166,7 @@ async function readWalletPosition({
     rewardEntitlement: toDecimalString(rewardEntitlement),
     rewardClaimed: toBoolean(rewardClaimed),
     auctionFeeRecipient,
-    isAuctionFeeRecipient: wallet.toLowerCase() === auctionFeeRecipient.toLowerCase()
+    isAuctionFeeRecipient: wallet.toLowerCase() === auctionFeeRecipient?.toLowerCase()
   };
 }
 
@@ -185,6 +187,7 @@ async function enrichAuctionForWallet({
     return {
       ...auction,
       auctionFeeRecipient,
+      auctionFeeRecipientError: auctionFeeRecipient ? undefined : "Unable to read auction fee recipient snapshot.",
       walletPosition
     };
   } catch {
@@ -272,6 +275,8 @@ export async function GET(request: Request) {
     ]);
     const activityWarnings = [
       discoveryResult.discovery.warning,
+      ...auctions.map(auction => auction.auctionFeeRecipientError
+        ? `Auction #${auction.auctionId}: ${auction.auctionFeeRecipientError}` : undefined),
       sellerCredit.warning,
       protocolFeeCredit.warning
     ].filter((warning): warning is string => Boolean(warning));
