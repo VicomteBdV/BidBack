@@ -18,6 +18,14 @@ import { buildWalletActivity, type WalletActivityAuction, type WalletAuctionPosi
 
 export const dynamic = "force-dynamic";
 
+const SEPOLIA_BATCH_SIZE = 2;
+
+type ReadContext = {
+  deployment: DeploymentFile;
+  client: PublicClient;
+  blockNumber?: bigint;
+};
+
 function requestedLimit(value: string | null) {
   if (value === null || value === "") return normalizeWalletActivityEventLimit(value);
 
@@ -41,16 +49,16 @@ async function readGlobalCredit({
   functionName,
   label,
   deployment,
-  client
-}: {
+  client,
+  blockNumber
+}: ReadContext & {
   wallet: Address;
   functionName: "sellerCredits" | "protocolFeeCredits";
   label: string;
-  deployment: DeploymentFile;
-  client: PublicClient;
 }): Promise<{ value: string; warning?: string }> {
   try {
     const value = await client.readContract({
+      blockNumber,
       address: deployment.contracts.escrowVault,
       abi: escrowVaultAbi,
       functionName,
@@ -68,14 +76,14 @@ async function readGlobalCredit({
 async function readAuctionFeeRecipient({
   auction,
   deployment,
-  client
-}: {
+  client,
+  blockNumber
+}: ReadContext & {
   auction: SerializedAuction;
-  deployment: DeploymentFile;
-  client: PublicClient;
 }): Promise<Address> {
   try {
     return (await client.readContract({
+      blockNumber,
       address: deployment.contracts.auctionHouse,
       abi: auctionHouseAbi,
       functionName: "getAuctionFeeRecipient",
@@ -83,6 +91,7 @@ async function readAuctionFeeRecipient({
     })) as Address;
   } catch {
     return (await client.readContract({
+      blockNumber,
       address: deployment.contracts.auctionHouse,
       abi: auctionHouseAbi,
       functionName: "feeRecipient"
@@ -95,48 +104,58 @@ async function readWalletPosition({
   wallet,
   auctionFeeRecipient,
   deployment,
-  client
-}: {
+  client,
+  blockNumber
+}: ReadContext & {
   auction: SerializedAuction;
   wallet: Address;
   auctionFeeRecipient: Address;
-  deployment: DeploymentFile;
-  client: PublicClient;
 }): Promise<WalletAuctionPosition> {
   const auctionId = BigInt(auction.auctionId);
 
-  const [cap, refundableAmount, refundClaimed, rewardEntitlement, rewardClaimed] = await Promise.all([
+  // Drain sibling reads even on failure before starting another batch.
+  const reads = await Promise.allSettled([
     client.readContract({
-        address: deployment.contracts.escrowVault,
-        abi: escrowVaultAbi,
-        functionName: "capOf",
-        args: [auctionId, wallet]
+      blockNumber,
+      address: deployment.contracts.escrowVault,
+      abi: escrowVaultAbi,
+      functionName: "capOf",
+      args: [auctionId, wallet]
     }),
     client.readContract({
-        address: deployment.contracts.escrowVault,
-        abi: escrowVaultAbi,
-        functionName: "refundableAmount",
-        args: [auctionId, wallet]
+      blockNumber,
+      address: deployment.contracts.escrowVault,
+      abi: escrowVaultAbi,
+      functionName: "refundableAmount",
+      args: [auctionId, wallet]
     }),
     client.readContract({
-        address: deployment.contracts.escrowVault,
-        abi: escrowVaultAbi,
-        functionName: "refundClaimed",
-        args: [auctionId, wallet]
+      blockNumber,
+      address: deployment.contracts.escrowVault,
+      abi: escrowVaultAbi,
+      functionName: "refundClaimed",
+      args: [auctionId, wallet]
     }),
     client.readContract({
-        address: deployment.contracts.distributionVault,
-        abi: distributionVaultAbi,
-        functionName: "entitlementOf",
-        args: [auctionId, wallet]
+      blockNumber,
+      address: deployment.contracts.distributionVault,
+      abi: distributionVaultAbi,
+      functionName: "entitlementOf",
+      args: [auctionId, wallet]
     }),
     client.readContract({
+      blockNumber,
       address: deployment.contracts.distributionVault,
       abi: distributionVaultAbi,
       functionName: "claimed",
       args: [auctionId, wallet]
     })
   ]);
+
+  const [cap, refundableAmount, refundClaimed, rewardEntitlement, rewardClaimed] = reads.map(read => {
+    if (read.status === "rejected") throw read.reason;
+    return read.value;
+  });
 
   return {
     cap: toDecimalString(cap),
@@ -153,16 +172,15 @@ async function enrichAuctionForWallet({
   auction,
   wallet,
   deployment,
-  client
-}: {
+  client,
+  blockNumber
+}: ReadContext & {
   auction: SerializedAuction;
   wallet: Address;
-  deployment: DeploymentFile;
-  client: PublicClient;
 }): Promise<WalletActivityAuction> {
   try {
-    const auctionFeeRecipient = await readAuctionFeeRecipient({ auction, deployment, client });
-    const walletPosition = await readWalletPosition({ auction, wallet, auctionFeeRecipient, deployment, client });
+    const auctionFeeRecipient = await readAuctionFeeRecipient({ auction, deployment, client, blockNumber });
+    const walletPosition = await readWalletPosition({ auction, wallet, auctionFeeRecipient, deployment, client, blockNumber });
 
     return {
       ...auction,
@@ -198,28 +216,45 @@ export async function GET(request: Request) {
     const deployment = await readTargetDeployment();
     const client = createTargetPublicClient();
     const limit = normalizeWalletActivityEventLimit(limitParam);
+    const snapshot = deployment.chainId === 84532 ? await client.getBlock({ blockTag: "latest" }) : undefined;
+    if (deployment.chainId === 84532 && (typeof snapshot?.number !== "bigint" || snapshot.number < 0n ||
+        typeof snapshot.timestamp !== "bigint" || snapshot.timestamp < 0n)) {
+      throw new Error("Missing wallet activity block");
+    }
+    const blockNumber = snapshot?.number;
     const nextAuctionId = (await client.readContract({
+      blockNumber,
       address: deployment.contracts.auctionHouse,
       abi: auctionHouseAbi,
       functionName: "nextAuctionId"
     })) as bigint;
 
+    if (typeof nextAuctionId !== "bigint" || nextAuctionId < 1n) throw new Error("Invalid auction counter");
     const discoveryResult = await discoverWalletActivityAuctionIds({
       client,
       deployment,
       nextAuctionId,
+      head: blockNumber,
       wallet,
       limit,
       requestedLimit: requestedLimit(limitParam)
     });
-    const baseAuctions = await readAuctionsByIds(discoveryResult.ids, {
-      client,
-      deployment,
-      includeNftMetadata: false
-    });
-    const [auctions, sellerCredit, protocolFeeCredit] = await Promise.all([
-      Promise.all(baseAuctions.map((auction) => enrichAuctionForWallet({ auction, wallet, deployment, client }))),
+    // Each position fans out to five vault calls. Bound batches without changing ID order.
+    const auctions: WalletActivityAuction[] = [];
+    const ids = discoveryResult.ids;
+    const batchSize = snapshot ? SEPOLIA_BATCH_SIZE : limit;
+    for (let offset = 0; offset < ids.length; offset += batchSize) {
+      const rows = await readAuctionsByIds(ids.slice(offset, offset + batchSize), {
+        client, deployment, snapshot, includeNftMetadata: false
+      });
+      const batch = await Promise.all(rows.map(auction =>
+        enrichAuctionForWallet({ auction, wallet, deployment, client, blockNumber })
+      ));
+      auctions.push(...batch);
+    }
+    const [sellerCredit, protocolFeeCredit] = await Promise.all([
       readGlobalCredit({
+        blockNumber,
         wallet,
         functionName: "sellerCredits",
         label: "global seller proceeds credit",
@@ -227,6 +262,7 @@ export async function GET(request: Request) {
         client
       }),
       readGlobalCredit({
+        blockNumber,
         wallet,
         functionName: "protocolFeeCredits",
         label: "global protocol fees credit",
