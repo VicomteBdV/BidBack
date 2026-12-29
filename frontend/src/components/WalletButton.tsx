@@ -1,6 +1,7 @@
 "use client";
 
-import React, { useEffect, useId, useState } from "react";
+import React, { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import type { Address } from "viem";
 import { useAccount, useConnect, useDisconnect, useConfig, type Connector } from "wagmi";
 import { shortenAddress } from "@/lib/format";
 import { targetChainLabel, targetChainName } from "@/lib/chains";
@@ -22,13 +23,7 @@ export function WalletButton({ presentation = "default" }: { presentation?: "def
   const unavailableId = `${instanceId}-wallet-connect-unavailable`;
   const readOnlyId = `${instanceId}-wallet-connect-read-only-note`;
   const { address, isConnected, connector } = useAccount();
-  const config = useConfig();
-  const walletChain = useActiveWalletChain(connector, address, isConnected);
   const { connectors, connect, isPending, error, reset } = useConnect();
-  const { disconnect } = useDisconnect();
-
-  const [isSwitchingChain, setIsSwitchingChain] = useState(false);
-  const [networkMessage, setNetworkMessage] = useState<string | null>(null);
 
   const [available, setAvailable] = useState<readonly Connector[]>([]);
   const [discovering, setDiscovering] = useState(true);
@@ -59,8 +54,6 @@ export function WalletButton({ presentation = "default" }: { presentation?: "def
     : providerErrorCode(error) === -32002
       ? "A wallet request is already pending. Open your wallet to continue."
       : "Unable to connect this wallet. Open or unlock it and try again." : null;
-  const isWrongNetwork = isConnected && walletChain.status === "wrong";
-  const switchButtonLabel = targetChainName ? `Switch to ${targetChainName}` : "Switch to target chain";
   const connectUnavailableMessage = discovering
     ? "Checking for browser wallets..."
     : available.length === 0
@@ -68,31 +61,6 @@ export function WalletButton({ presentation = "default" }: { presentation?: "def
     : isPending
       ? "Waiting for the wallet connection request."
       : connectionError;
-
-  useEffect(() => {
-    if (!isWrongNetwork) {
-      setNetworkMessage(null);
-    }
-  }, [isWrongNetwork, connector?.uid]);
-
-  async function handleSwitchNetwork() {
-    try {
-      setIsSwitchingChain(true);
-      setNetworkMessage(null);
-
-      const provider = await getConnectedWalletProvider(config, connector, address);
-
-      await switchToTargetChain(provider);
-      const verified = await walletChain.refresh();
-      setNetworkMessage(verified.status === "target"
-        ? `Wallet network verified on ${targetChainLabel}.`
-        : `Switch request sent. Confirm ${targetChainLabel} in your wallet if prompted.`);
-    } catch (caught) {
-      setNetworkMessage(walletNetworkErrorMessage(caught));
-    } finally {
-      setIsSwitchingChain(false);
-    }
-  }
 
   if (!isConnected) {
     return (
@@ -167,6 +135,56 @@ export function WalletButton({ presentation = "default" }: { presentation?: "def
         )}
       </div>
     );
+  }
+
+  return <ConnectedWallet key={`${connector?.uid}:${address?.toLowerCase()}`}
+    connector={connector} address={address} presentation={presentation} />;
+}
+
+function ConnectedWallet({ connector, address, presentation }: {
+  connector?: Connector; address?: Address; presentation: "default" | "masthead";
+}) {
+  const config = useConfig();
+  const walletChain = useActiveWalletChain(connector, address, true);
+  const { disconnect } = useDisconnect();
+  const [isSwitchingChain, setIsSwitchingChain] = useState(false);
+  const [networkMessage, setNetworkMessage] = useState<string | null>(null);
+  const isWrongNetwork = walletChain.status === "wrong";
+  const switchButtonLabel = targetChainName ? `Switch to ${targetChainName}` : "Switch to target chain";
+  const active = useRef(true);
+
+  useLayoutEffect(() => {
+    active.current = true;
+    return () => { active.current = false; };
+  }, []);
+
+  useEffect(() => {
+    if (!isWrongNetwork) setNetworkMessage(null);
+  }, [isWrongNetwork]);
+
+  async function handleSwitchNetwork() {
+    try {
+      setIsSwitchingChain(true);
+      setNetworkMessage(null);
+
+      const provider = await getConnectedWalletProvider(config, connector, address);
+      await switchToTargetChain({
+        // Check each dispatch, including a delayed 4902 fallback after reconnection.
+        get request() {
+          if (!active.current) throw new Error("Wallet session ended.");
+          return provider.request;
+        }
+      });
+      if (!active.current) return;
+      const verified = await walletChain.refresh();
+      setNetworkMessage(verified.status === "target"
+        ? `Wallet network verified on ${targetChainLabel}.`
+        : `Switch request sent. Confirm ${targetChainLabel} in your wallet if prompted.`);
+    } catch (caught) {
+      setNetworkMessage(walletNetworkErrorMessage(caught));
+    } finally {
+      setIsSwitchingChain(false);
+    }
   }
 
   return (

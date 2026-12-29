@@ -12,12 +12,16 @@ function wallet(id: string, name: string, provider: unknown = { request: vi.fn()
 }
 
 const connect = vi.fn();
+function setAccount(connected?: Connector, wagmiChainId = 1, address = "0x1111111111111111111111111111111111111111") {
+  vi.mocked(useAccount).mockReturnValue({ connector: connected, isConnected: Boolean(connected),
+    address: connected ? address : undefined,
+    chainId: connected ? wagmiChainId : undefined } as ReturnType<typeof useAccount>);
+}
+
 function setup(connectors: Connector[], { connected, error, pending = false, wagmiChainId = 1, presentation = "default" }: {
   connected?: Connector; error?: unknown; pending?: boolean; wagmiChainId?: number; presentation?: "default" | "masthead";
 } = {}) {
-  vi.mocked(useAccount).mockReturnValue({ connector: connected, isConnected: Boolean(connected),
-    address: connected ? "0x1111111111111111111111111111111111111111" : undefined,
-    chainId: connected ? wagmiChainId : undefined } as ReturnType<typeof useAccount>);
+  setAccount(connected, wagmiChainId);
   vi.mocked(useConnect).mockReturnValue({ connectors, connect, isPending: pending, error, reset: vi.fn() } as unknown as ReturnType<typeof useConnect>);
   vi.mocked(useConfig).mockReturnValue({} as ReturnType<typeof useConfig>);
   vi.mocked(useDisconnect).mockReturnValue({ disconnect: vi.fn() } as unknown as ReturnType<typeof useDisconnect>);
@@ -214,6 +218,50 @@ describe("wallet choice and connector-aware network switching", () => {
     expect(screen.getByRole("button", { name: "Switching..." })).toBeDisabled();
     finish();
     expect(await screen.findByText(/Switch request sent/)).toBeInTheDocument();
+  });
+
+  it.each([
+    ["account change", 4001],
+    ["connector change", 0],
+    ["same-account reconnect", 4902],
+    ["same-account reconnect", 0]
+  ] as const)("isolates pending switches across %s (late code %s)", async (transition, code) => {
+    let finish!: () => void;
+    const request = vi.fn(async ({ method }: { method: string }) => {
+      if (method === "eth_chainId") return "0x1";
+      if (method === "wallet_switchEthereumChain") {
+        await new Promise<void>((resolve) => { finish = resolve; });
+        if (code) throw { code };
+      }
+    });
+    const a = wallet("a", "Wallet A", { request });
+    const b = wallet("b", "Wallet B", { request });
+    const view = setup([a, b], { connected: a });
+    const switchButton = { name: "Switch to Anvil Local" };
+    fireEvent.click(await screen.findByRole("button", switchButton));
+    await waitFor(() => expect(finish).toBeDefined());
+    const rerender = () => view.rerender(<><p>Read-only auctions</p><WalletButton /></>);
+    if (transition === "same-account reconnect") {
+      setAccount();
+      rerender();
+      await screen.findByRole("combobox");
+    }
+    setAccount(transition === "connector change" ? b : a, 1,
+      transition === "account change" ? "0x2222222222222222222222222222222222222222" : undefined);
+    rerender();
+    expect(await screen.findByRole("button", switchButton)).toBeEnabled();
+
+    const oldFinish = finish;
+    request.mockClear();
+    fireEvent.click(screen.getByRole("button", switchButton));
+    await waitFor(() => expect(finish).not.toBe(oldFinish));
+    await act(async () => { oldFinish(); });
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("button", { name: "Switching..." })).toBeDisabled();
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    await act(async () => { finish(); });
+    expect(screen.getByRole("button", switchButton)).toBeEnabled();
+    expect(screen.getByRole("status")).toHaveTextContent(code === 4001 ? /Network switch was rejected/ : /Switch request sent/);
   });
 
   it("shows the selected provider's Ethereum chain as wrong even when wagmi still says Anvil", async () => {
