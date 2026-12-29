@@ -189,6 +189,26 @@ The [29 December 2026 read-only check](https://github.com/VicomteBdV/BidBack/act
 
 ---
 
+## Chromium rehearsal before signing
+
+The [29 December repeat on 9111b18](https://github.com/VicomteBdV/BidBack/actions/runs/52531123047) verified historical auction #2 for seller, winner and losing bidder at block 78145960 (103 calls, 15 log requests). All three queues reported partial coverage. Role presence, balances and consistency of the warning were checked. This does not establish complete history, current RPC availability or amount-rank execution.
+
+1. In a dedicated Chromium test profile with valueless accounts, run `node frontend/scripts/wallet-rehearsal.mjs` from the repository root and open its printed loopback address. Start with MetaMask only. Check the installed extension independently of its self-reported label. Stop on ambiguous entries, an unexpected prompt or a missing extension. Never paste secrets. No connection or signature is needed.
+2. With Base Sepolia selected manually, choose the extension and click **Compare block**. The browser uses the existing public test endpoint and the selected provider uses its own RPC. Both must return chain 84532 before and after the same historical header and match the stored server hash. A match says nothing about endpoint identity, current head, the actual frontend configuration or the extension's account. A timeout, mismatch or unavailable historical read is unconfirmed. Stop and investigate before continuing. Close the page and stop the process with Ctrl+C.
+3. Separately run the controlled environment check above and use the actual BidBack build with its matching manifest. Confirm the intended browser and server RPC configuration. Observe the wallet network in the app. Follow the [session regression steps](#wallet-session-regression-and-evidence) at desktop and narrow widths, including refusal and retry. Stop before any signature. A missing role or unavailable read leaves the corresponding action check pending.
+4. Repeat with Rabby alone and both extensions in each order. For pairs, start disconnected, verify both named entries, select the first **intended** extension, disconnect and explicitly choose the other. Compare the block for each. Check the other wallet for unexpected prompts. Rehearse again with reversed selection order. A successful diagnostic does not establish that the BidBack connector follows the same path.
+
+Use one row per attempt in the private evidence record. Include UTC, OS, Chromium and extension versions, SHA, manifest checksum, sanitized role labels and observed messages. Separate the block result from the actual app result. Record failures and retries separately. Do not retain RPC URLs, account exports or unredacted screenshots.
+
+| Chromium configuration | Discovery / choice | Block comparison | Connect / reject / retry | Network / account / role isolation | Reconnect / exclusive prompts | Signed actions |
+| --- | --- | --- | --- | --- | --- | --- |
+| MetaMask alone | Pending | Pending | Pending | Pending | Pending | Separate approval |
+| Rabby alone | Pending | Pending | Pending | Pending | Pending | Separate approval |
+| MetaMask then Rabby | Pending | Pending | Pending | Pending | Pending | Separate approval |
+| Rabby then MetaMask | Pending | Pending | Pending | Pending | Pending | Separate approval |
+
+Offline diagnostic regression: `node --test frontend/scripts/wallet-rehearsal.test.mjs`. Its jsdom providers and browser transport are simulated. The diagnostic runs outside the application and stores nothing.
+
 ## Repeatable Session Evidence Tooling — Lot 7
 
 The 11 September 2026 implementation checkpoint adds a strict public session specification, create-only phase snapshots, manifest SHA-256, P1 + T1–T11 receipt collection, historical phase verification, and five read-only duplicate-action simulations followed by another final lifecycle check. See the [session evidence procedure](./BASE_SEPOLIA_SMOKE_TEST.md#14-repeatable-session-evidence--lot-7) and [placeholder template](./evidence/base-sepolia/SESSION_TEMPLATE.json).

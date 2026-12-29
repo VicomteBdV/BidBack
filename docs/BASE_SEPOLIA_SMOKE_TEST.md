@@ -116,6 +116,33 @@ Before any public transaction:
 8. Confirm `ownerOf(tokenId) = W_SELLER`.
 9. Record the next auction ID before creation; never assume it is `1`.
 
+### Decision record for a fresh amount-rank cycle (29 December 2026)
+
+**Hold public operations.** The current 84532 manifest matches the August record. The selected sources change AuctionHouse and ParamsController and add FullMath. They weight cap increases by chronological rank, snapshot rankSoftness (default 4), exclude the winner and allocate the funded pool by largest remainders. There is no in-place conversion of auction #2. The generic deployment check alone cannot certify this profile.
+
+| Decision point | Required evidence before continuing |
+| --- | --- |
+| Prepare | Approved source SHA, local amount-rank lifecycle and release checks, five isolated role accounts, manual browser rehearsal and aligned testnet configuration. Verify the signing procedure with the operator outside agent control. |
+| Authorize funding and core broadcast separately | Re-estimate gas and confirm valueless balances. Section 3 targets total 0.112 test ETH including the 0.045 deposits, not a gas quote. Review the DeployTestnet dry run, six creations, three vault links and six ownership transfers. Retain all receipts privately. No paid service is implied. |
+| Verify before P1 | Review constructors, source, bytecode, ownership and wiring. Generate and independently review the six-address manifest under the deployment runbook. Preserve the previous manifest and record the deployment SHA separately from the clean tooling/build SHA containing the new manifest. Validate the manifest and run the check below. |
+| Authorize P1 and T1–T11 separately from core deployment | Confirm role control, test NFT, direct calls, current fees, two-hour timing and recovery availability. Stop for any drift or unexpected prompt. Collect schema 2 phases and receipts under section 14. Reconcile section 4 and review browser evidence independently. |
+
+The manual GitHub wallet check reads the current manifest and expects historical auction #2. Keep the historical main target until a separate cutover decision covers access to prior auctions and the workflow's target. Use an isolated, reviewed manifest revision for the new session. Never interpret a fresh auction #1 as the August record.
+
+After core deployment and **before deploying the test NFT**, use the clean approved tooling checkout. Supply public role addresses and a new private output path outside the checkout and snapshots directory.
+
+```bash
+npm --prefix frontend run verify:base-sepolia:lifecycle -- \
+  --preflight before-p1 --profile amount-rank-v1 --rpc-url "$BIDBACK_RPC_URL" \
+  --source-commit "$APPROVED_SHA" --owner "$W_OWNER" --seller "$W_SELLER" \
+  --fee-recipient "$W_FEE" --bidder-a "$W_A" --bidder-b "$W_B" \
+  --output /absolute/evidence-workspace/before-p1.json
+```
+
+This fresh-only check rejects reuse of any August core address. It expects next ID 1 and zero escrow, checks code presence, owners, wiring, fee recipient, pause, parameters, tuple widths and reported model identity at a rechecked block. The uncreated auction exposes only a default tuple. Check the actual snapshot after creation. Getters do not prove source equivalence, a clean history or control of a role.
+
+Compare SHA, manifest checksum, roles, profile, reported formula and next ID with the intended schema 2 session and first snapshot. The standalone report is **not** an input to the collector or one of its eleven phases. Recheck the next ID before T2. On any discrepancy, stop and retain the evidence. Never retry a pending transaction blindly. A manifest rollback cannot reverse a broadcast. Preserve access to existing claims and review recovery under section 10.
+
 ## 6. Read-Only Verifier
 
 The verifier creates only a Viem public client. It does not import a wallet account, read a private key, sign, broadcast, or modify on-chain state.
