@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { useAccount } from "wagmi";
 import { ModeBadge } from "@/components/ModeBadge";
 import { TechnicalDisclosure } from "@/components/TechnicalDisclosure";
@@ -59,51 +59,55 @@ function cardItems(activity: WalletActivitySummary): ActivityCard[] {
 }
 
 export function WalletActivityDashboard() {
-  const { address, chainId, isConnected } = useAccount();
+  const { address, chainId, connector, isConnected } = useAccount();
+  const wallet = isConnected ? address : undefined;
+  // Reset the whole view before painting another wallet, including on reconnect.
+  return <ActivitySession key={wallet ? `${connector?.uid}:${wallet.toLowerCase()}` : "offline"}
+    address={wallet} chainId={chainId} />;
+}
+
+function ActivitySession({ address, chainId }: { address?: `0x${string}`; chainId?: number }) {
+  const isConnected = Boolean(address);
   const [data, setData] = useState<WalletActivityApiResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [isLoading, setIsLoading] = useState(false);
+  const [isLoading, setIsLoading] = useState(isConnected);
+  const [revision, setRevision] = useState(0);
   const wrongNetwork = isConnected && chainId !== targetChainId;
 
-  const loadActivity = useCallback(async () => {
-    if (!address) {
-      setData(null);
-      setError(null);
-      setIsLoading(false);
-      return;
-    }
-
-    try {
-      setIsLoading(true);
-      const response = await fetch(
-        `/api/wallet-activity?wallet=${encodeURIComponent(address)}&limit=${WALLET_ACTIVITY_LIMIT}`,
-        { cache: "no-store" }
-      );
-      const payload = (await response.json().catch(() => null)) as WalletActivityApiResponse | { error?: string } | null;
-
-      if (!response.ok) {
-        throw new Error(payload && "error" in payload && payload.error ? payload.error : "Unable to read wallet activity");
-      }
-
-      setData(payload as WalletActivityApiResponse);
-      setError(null);
-    } catch (caught) {
-      setData(null);
-      setError(caught instanceof Error ? caught.message : "Unable to read wallet activity");
-    } finally {
-      setIsLoading(false);
-    }
-  }, [address]);
-
   useEffect(() => {
-    if (isConnected) {
-      loadActivity();
-    } else {
-      setData(null);
+    if (!address) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+
+    async function loadActivity(wallet: string) {
+      setIsLoading(true);
       setError(null);
-      setIsLoading(false);
+      try {
+        const response = await fetch(
+          `/api/wallet-activity?wallet=${encodeURIComponent(wallet)}&limit=${WALLET_ACTIVITY_LIMIT}`,
+          { cache: "no-store", signal }
+        );
+        if (!response.ok) throw new Error();
+        const payload: WalletActivityApiResponse | null = await response.json();
+        if (signal.aborted) return;
+        // The dashboard reads the configured target even when the wallet is on another chain.
+        if (payload?.chainId !== targetChainId || payload.wallet?.toLowerCase() !== wallet.toLowerCase() ||
+            payload.activity?.wallet?.toLowerCase() !== wallet.toLowerCase()) {
+          throw new Error();
+        }
+        setData(payload);
+      } catch {
+        if (signal.aborted) return;
+        setData(null);
+        setError("Unable to verify activity for this wallet. Select Refresh activity to try again.");
+      } finally {
+        if (!signal.aborted) setIsLoading(false);
+      }
     }
-  }, [isConnected, loadActivity]);
+
+    void loadActivity(address);
+    return () => controller.abort();
+  }, [address, revision]);
 
   const cards = useMemo(() => (data ? cardItems(data.activity) : []), [data]);
   const activityWarnings = useMemo(
@@ -146,7 +150,7 @@ export function WalletActivityDashboard() {
 
         <button
           type="button"
-          onClick={loadActivity}
+          onClick={() => setRevision((value) => value + 1)}
           disabled={!isConnected || isLoading}
           className="transaction-studio-activity-refresh inline-flex min-h-11 w-full items-center justify-center rounded-md border border-slate-700 px-4 text-sm font-semibold text-slate-100 transition hover:border-slate-500 disabled:cursor-not-allowed disabled:opacity-60 sm:w-auto"
         >

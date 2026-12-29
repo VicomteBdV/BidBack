@@ -161,6 +161,7 @@ Lot 6 (`BIDBACK-CONTROLLED-FOUNDATION-LOT6-WALLET-RPC-READINESS-v2`, superseding
 | Generic injected / EIP-6963 desktop connectors | Yes; explicit choice for multiple discovered wallets, direct connection for one, read-only for zero | Selector, active-provider switching, A/B isolation, shared viem dispatch, transaction components, stale/missing provider rejection | Mocks only; no extension or hosted lifecycle validation in this lot |
 | MetaMask desktop extension / Chromium | Generic injected path; no proprietary integration | Generic connector/provider tests only | **Manual validation pending** |
 | Rabby desktop extension / Chromium | Generic injected path; no proprietary integration | Generic connector/provider tests only | **Manual validation pending** |
+| Both extensions / Chromium, each selected in turn | EIP-6963 selector and active connector | Real wagmi with two synthetic providers, simulated activity and network events in jsdom | **Manual validation pending** for both selection orders |
 | Other injected wallets | May work through the generic path | No wallet-specific validation claimed | Not validated |
 | WalletConnect, mobile links, Coinbase-specific integration | Outside this lot | None added | Not validated |
 
@@ -173,6 +174,18 @@ Browser RPC configuration supplies wagmi's transport and add-chain metadata. A w
 For later authorized manual validation, retain browser/OS and extension versions, source/build SHA, chain IDs, non-secret environment evidence, and observed results. Test each extension alone, then both together: select the non-first wallet B, confirm its identity/account, switch the wrong network, exercise rejection and pending-request recovery, and verify NFT approval/create, bid/step-up, finalize, NFT/refund/reward claims, seller proceeds, and protocol-fee withdrawal all prompt the selected extension while A remains untouched. Check disconnect/account/connector changes and repeat at desktop and narrow viewport widths. Public transaction portions require a separately authorized testnet session; none are performed by this lot.
 
 No Controlled beta-ready claim is made. Hosted access/environment evidence, actual browser/RPC support validation, repeatable Base Sepolia execution with retained evidence, and minimum monitoring, support, and incident handling remain open.
+
+### Wallet session regression and evidence
+
+From the repository root, run `npm --prefix frontend run test -- src/components/WalletButton.integration.test.tsx src/components/WalletButton.test.tsx src/components/WalletActivityDashboard.test.tsx` with the default local configuration. To repeat **only** the integration test offline for chain ID 84532, set `NEXT_PUBLIC_CHAIN_ID=84532`, `NEXT_PUBLIC_CHAIN_NAME="Base Sepolia"` and `NEXT_PUBLIC_WALLET_RPC_URL=https://rpc.invalid` in the test process. No node or extension is needed. The simulated connection refusal is distinct from a refused bid signature.
+
+For each pending Chromium configuration above, record the browser, extension versions, active connector, target, sanitized browser/server RPC identifiers and observed wallet RPC (unknown if unobservable). Keep separate results for these steps with the build SHA, time, expected/observed role and sanitized evidence in the private session record.
+
+1. Reject connection, retry, switch network and change accounts during a pending switch. Confirm only the selected extension prompts. A late rejection or unknown-chain response must not block the new session or trigger a stale add-chain prompt.
+2. Refresh a winner's activity, switch to a different role before the response returns, then disconnect and reconnect. Verify the old NFT action disappears immediately and late successes or errors cannot replace the current activity. Verify recovery with **Refresh activity** after a failed read. A wrong wallet network must retain the target read-only classification and show the warning.
+3. Keep the separately authorized signed lifecycle and its receipt evidence in the [Base Sepolia procedure](./BASE_SEPOLIA_SMOKE_TEST.md). Use schema 2 and a verified matching deployment for `amount-rank-v1`. Record skipped steps as pending.
+
+The [29 December 2026 read-only check](https://github.com/VicomteBdV/BidBack/actions/runs/52467574892) on `87659bf` covered three roles for historical auction #2 at block 78025809 (103 RPC calls including 15 log queries). It covers that server read path only. Neither this run nor the offline matrix establishes extension compatibility or a repeated public lifecycle.
 
 ---
 

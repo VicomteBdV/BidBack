@@ -1,5 +1,5 @@
 import React from "react";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { useAccount } from "wagmi";
 import { describe, expect, it, vi } from "vitest";
 import { WalletActivityDashboard } from "@/components/WalletActivityDashboard";
@@ -88,6 +88,72 @@ function mockActivityFetch(payload: WalletActivityApiResponse) {
 }
 
 describe("WalletActivityDashboard", () => {
+  const winner = testAddresses.secondBidder;
+  const winningActivity = activityResponse([baseAuction({
+    state: 2, stateLabel: "FINALIZED", finalized: true, highestBidder: winner,
+    walletPosition: walletPosition({ cap: "1200000000000000000" })
+  })], winner);
+
+  it("removes winner actions immediately and ignores a late refresh after changing accounts", async () => {
+    let finish!: (response: Response) => void;
+    const pending = new Promise<Response>((resolve) => { finish = resolve; });
+    const fetchActivity = vi.fn()
+      .mockResolvedValueOnce(Response.json(winningActivity))
+      .mockReturnValueOnce(pending)
+      .mockResolvedValueOnce(Response.json(activityResponse([], testAddresses.seller)));
+    vi.stubGlobal("fetch", fetchActivity);
+    mockAccount({ address: winner, chainId: 31337, isConnected: true });
+    const view = render(<WalletActivityDashboard />);
+    expect(await screen.findByRole("link", { name: "Claim NFT" })).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Refresh activity" }));
+    mockAccount({ address: testAddresses.seller, chainId: 31337, isConnected: true });
+    view.rerender(<WalletActivityDashboard />);
+    expect(screen.queryByText("Claim NFT")).toBeNull();
+    expect(await screen.findByText(/No activity found/)).toBeVisible();
+    await act(async () => finish(Response.json(winningActivity)));
+    expect(screen.queryByText("Claim NFT")).toBeNull();
+    expect(screen.getByText(/No activity found/)).toBeVisible();
+    expect(fetchActivity).toHaveBeenCalledTimes(3);
+    expect(fetchActivity.mock.calls[1][1].signal.aborted).toBe(true);
+  });
+
+  it("ignores an earlier session's error while reconnecting the same account", async () => {
+    let fail!: (error: Error) => void;
+    const first = new Promise<Response>((_, reject) => { fail = reject; });
+    let finish!: (response: Response) => void;
+    const second = new Promise<Response>((resolve) => { finish = resolve; });
+    vi.stubGlobal("fetch", vi.fn().mockReturnValueOnce(first).mockReturnValueOnce(second));
+    mockAccount({ address: winner, chainId: 31337, isConnected: true });
+    const view = render(<WalletActivityDashboard />);
+    mockAccount({ isConnected: false });
+    view.rerender(<WalletActivityDashboard />);
+    expect(screen.getByText(/Connect a wallet to see/)).toBeVisible();
+    mockAccount({ address: winner, chainId: 31337, isConnected: true });
+    view.rerender(<WalletActivityDashboard />);
+    await act(async () => fail(new Error("Earlier session")));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByRole("button", { name: "Loading..." })).toBeDisabled();
+    await act(async () => finish(Response.json(winningActivity)));
+    expect(await screen.findByRole("link", { name: "Claim NFT" })).toBeVisible();
+  });
+
+  it.each([
+    ["wallet", { ...winningActivity, wallet: testAddresses.seller }],
+    ["summary", { ...winningActivity, activity: { ...winningActivity.activity, wallet: testAddresses.seller } }],
+    ["target", { ...winningActivity, chainId: 1 }],
+    ["empty response", null]
+  ])("rejects a mismatched %s and recovers on refresh", async (_, invalid) => {
+    mockAccount({ address: winner, chainId: 31337, isConnected: true });
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(Response.json(invalid))
+      .mockResolvedValueOnce(Response.json(winningActivity)));
+    render(<WalletActivityDashboard />);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Refresh activity");
+    expect(screen.queryByText("Claim NFT")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Refresh activity" }));
+    expect(await screen.findByRole("link", { name: "Claim NFT" })).toBeVisible();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("puts read limitations before actions and positions before settled history in reading order", async () => {
     mockAccount({ address: testAddresses.primaryBidder, chainId: 31337, isConnected: true });
     const payload = activityResponse([baseAuction({ walletPosition: walletPosition({ cap: "1000000000000000000" }) })], testAddresses.primaryBidder);
