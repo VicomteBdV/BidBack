@@ -8,11 +8,14 @@ import { address, roles, manifest, context, snapshot, lifecycleClient } from "./
 import {
   LifecycleVerificationError,
   PHASES,
+  REPO_ROOT,
   assertBaseSepoliaChainId,
+  assertExternalPreflightOutput,
   assertLifecyclePhase,
   calculateCanonicalEconomics,
   parseArgs,
   validateDistinctRoleAddresses,
+  verifyFreshDeployment,
   verifyPhase,
   writeSnapshot
 } from "./verify-base-sepolia-lifecycle.mjs";
@@ -35,6 +38,72 @@ test("calculates the canonical economics with Solidity-compatible bigint divisio
 test("requires five valid distinct public role addresses", () => {
   assert.doesNotThrow(() => validateDistinctRoleAddresses(roles));
   assert.throws(() => validateDistinctRoleAddresses({ ...roles, bidderB: roles.bidderA }), /five distinct role addresses/);
+});
+
+test("before-P1 CLI is amount-rank only, outside sessions and persisted phases", () => {
+  const args = { preflight: "before-p1", profile: AMOUNT_RANK_PROFILE, "rpc-url": "https://example.invalid",
+    "source-commit": "a".repeat(40), owner: roles.owner, seller: roles.seller, "fee-recipient": roles.feeRecipient,
+    "bidder-a": roles.bidderA, "bidder-b": roles.bidderB, output: "preflight.json" };
+  const parse = (overrides) => parseArgs(Object.entries({ ...args, ...overrides }).flatMap(([key, value]) => [`--${key}`, value]));
+  assert.deepEqual(parse({}), args);
+  for (const invalid of [{ profile: LEGACY_PROFILE }, { session: "s" }, { phase: "before-create" },
+    { "auction-id": "1" }, { manifest: "other" }, { "source-commit": "abc" }, { output: "" }]) {
+    assert.throws(() => parse(invalid));
+  }
+});
+
+test("preflight output belongs outside the source checkout", async () => {
+  await assert.rejects(assertExternalPreflightOutput(path.join(REPO_ROOT, "frontend", "private.json")), /outside/);
+  await assert.rejects(assertExternalPreflightOutput(path.join(REPO_ROOT, "private.json")), /outside/);
+  await assertExternalPreflightOutput(path.join(REPO_ROOT, "..", "private.json"));
+});
+
+function freshClient() {
+  const client = lifecycleClient(AMOUNT_RANK_PROFILE);
+  const read = client.readContract;
+  client.readContract = async (args) => {
+    assert.ok(!["ownerOf", "getApproved", "getAuction"].includes(args.functionName));
+    const result = await read(args);
+    return args.functionName === "nextAuctionId" ? 1n : result;
+  };
+  return client;
+}
+
+test("fresh deployment uses one pinned block without producing NFT or lifecycle evidence", async () => {
+  const client = freshClient();
+  const result = await verifyFreshDeployment(client, manifest, roles);
+  assert.equal(result.preflight, "before-p1");
+  assert.equal(result.sourceVerification, "pending-not-evidenced");
+  assert.equal(result.nextAuctionId, "1");
+  assert.equal(result.escrowBalanceWei, "0");
+  assert.deepEqual(result.deployment.observedFormula, AMOUNT_RANK_IDENTITY);
+  assert.equal(result.lifecycle, undefined);
+  assert.ok(client.pinnedReads.length > 20 && client.pinnedReads.every((number) => number === 112n));
+  assert.doesNotThrow(() => JSON.stringify(result));
+});
+
+test("before-P1 rejects historical addresses and invalid role assignments before RPC", async () => {
+  const reused = { ...manifest, contracts: { ...manifest.contracts, nftVault: "0x709a8fde1e824adaef2cbe30683e884dac88bc67" } };
+  await assert.rejects(verifyFreshDeployment({}, reused, roles), /Historical core/);
+  for (const bidderB of [roles.seller, address(0), manifest.contracts.nftVault]) {
+    await assert.rejects(verifyFreshDeployment({}, manifest, { ...roles, bidderB }), /distinct/);
+  }
+});
+
+test("before-P1 fails on wrong network, model, prior activity, missing code and reorgs", async () => {
+  await assert.rejects(verifyFreshDeployment(lifecycleClient(AMOUNT_RANK_PROFILE), manifest, roles), /nextAuctionId/);
+  for (const [mutate, error] of [
+    [(c) => { c.getChainId = async () => 1; }, /chain ID/],
+    [(c) => { c.rawWidth = 608; }, /raw tuple bytes/],
+    [(c) => { c.identity.FORMULA_ID = "unknown"; }, /formula identity/],
+    [(c) => { c.getBalance = async () => 1n; }, /escrow balance/],
+    [(c) => { c.getBytecode = async () => "0x"; }, /bytecode/],
+    [(c) => { const block = c.getBlock; c.getBlock = (args) => block(args.blockTag ? {} : { blockNumber: 113n }); }, /Block changed/]
+  ]) {
+    const client = freshClient();
+    mutate(client);
+    await assert.rejects(verifyFreshDeployment(client, manifest, roles), error);
+  }
 });
 
 for (const phase of ["before-create", "after-step-up", "after-finalize", "final"]) {

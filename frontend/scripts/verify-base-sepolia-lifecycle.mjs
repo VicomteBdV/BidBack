@@ -377,6 +377,12 @@ export function parseArgs(argv) {
     if (Object.hasOwn(values, key.slice(2))) throw new Error("Duplicate argument.");
     values[key.slice(2)] = value;
   }
+  if (Object.hasOwn(values, "preflight")) {
+    exactKeys(values, ["preflight", "profile", "rpc-url", "source-commit", "owner", "seller", "fee-recipient", "bidder-a", "bidder-b", "output"]);
+    requireEvidence(values.preflight === "before-p1" && values.profile === AMOUNT_RANK_PROFILE &&
+      /^[a-f0-9]{40}$/.test(values["source-commit"]) && values["rpc-url"] && values.output, "Invalid deployment preflight arguments.");
+    return values;
+  }
   const required = values.session ? ["rpc-url", "session", "phase", "output"] : ["rpc-url", "auction-id", "owner", "seller", "fee-recipient", "bidder-a", "bidder-b", "nft", "token-id", "phase", "manifest", "profile"];
   for (const key of required) if (!values[key]) throw new Error(`Missing --${key}.`);
   if (values.session) {
@@ -567,9 +573,13 @@ export function manifestProvenance(bytes) {
 export async function loadSession(filename) {
   const session = validateSession(JSON.parse(await readFile(filename, "utf8")));
   assertSessionSource(session);
-  const filenameManifest = path.join(REPO_ROOT, session.manifest);
+  return { session, ...await loadCanonicalManifest() };
+}
+
+async function loadCanonicalManifest() {
+  const filenameManifest = path.join(REPO_ROOT, MANIFEST_PATH);
   requireEvidence(await realpath(filenameManifest) === filenameManifest, "Manifest must not be redirected by a symlink.");
-  return { session, ...manifestProvenance(await readFile(filenameManifest)) };
+  return manifestProvenance(await readFile(filenameManifest));
 }
 
 export function sessionContext(session, manifest, phase) {
@@ -583,7 +593,7 @@ export function publicBlock(block) {
   return { number: block.number.toString(), hash: block.hash.toLowerCase(), timestampUtc: new Date(Number(block.timestamp) * 1000).toISOString() };
 }
 
-export async function verifyPhase(client, manifest, context, blockNumber) {
+async function verifyPinned(client, manifest, context, blockNumber, readState) {
   assertLifecycleProfile(context.profile);
   assertBaseSepoliaChainId(await client.getChainId());
   const block = publicBlock(await client.getBlock(blockNumber === undefined ? { blockTag: "latest" } : { blockNumber }));
@@ -593,14 +603,46 @@ export async function verifyPhase(client, manifest, context, blockNumber) {
   await assertParameterTupleWidths(pinned, manifest.contracts, context.auctionId, context.profile, BigInt(block.number));
   const observedFormula = context.profile === AMOUNT_RANK_PROFILE
     ? await readFormulaIdentity(pinned, manifest.contracts.auctionHouse, BigInt(block.number)) : undefined;
-  const nftCode = await pinned.getBytecode({ address: context.nft });
-  requireEvidence(nftCode && nftCode !== "0x", "NFT bytecode missing.");
   const deployment = await readDeploymentChecks(pinned, manifest, context.roles, context.profile);
   if (observedFormula) deployment.observedFormula = observedFormula;
-  const lifecycle = await readLifecycleSnapshot(pinned, manifest, context);
-  assertLifecyclePhase(lifecycle, context);
+  const state = await readState(pinned);
   requireEvidence((await client.getBlock({ blockNumber: BigInt(block.number) })).hash.toLowerCase() === block.hash, "Block changed during verification.");
-  return { block, deployment, lifecycle };
+  return { block, deployment, ...state };
+}
+
+export async function verifyPhase(client, manifest, context, blockNumber) {
+  return verifyPinned(client, manifest, context, blockNumber, async (pinned) => {
+    const nftCode = await pinned.getBytecode({ address: context.nft });
+    requireEvidence(nftCode && nftCode !== "0x", "NFT bytecode missing.");
+    const lifecycle = await readLifecycleSnapshot(pinned, manifest, context);
+    assertLifecyclePhase(lifecycle, context);
+    return { lifecycle };
+  });
+}
+
+// Separate from the eleven session phases. No NFT or existing auction is needed.
+export async function verifyFreshDeployment(client, manifest, inputRoles) {
+  assertValidDeploymentJson(manifest, BASE_SEPOLIA_CHAIN_ID);
+  const roles = validateDistinctRoleAddresses(inputRoles);
+  const contracts = coreContractKeys.map((key) => manifest.contracts[key].toLowerCase());
+  const addresses = [...contracts, ...Object.values(roles).map((role) => role.toLowerCase())];
+  requireEvidence(!addresses.includes(ZERO_ADDRESS) && new Set(addresses).size === addresses.length,
+    "Expected distinct nonzero core and role addresses.");
+  const historical = JSON.parse(await readFile(new URL(
+    "../../docs/evidence/base-sepolia/2026-08-22-auction-2-bd56f90/public-evidence.json", import.meta.url), "utf8"));
+  requireEvidence(coreContractKeys.every((key) => !contracts.includes(historical.contracts[key].address.toLowerCase())),
+    "Historical core address reused.");
+
+  // getAuctionParams(1) returns a default tuple before creation. Only its width is checked.
+  const profile = AMOUNT_RANK_PROFILE;
+  return verifyPinned(client, manifest, { roles, profile, auctionId: "1" }, undefined, async (pinned) => {
+    const nextAuctionId = await pinned.readContract({ address: manifest.contracts.auctionHouse, abi: auctionHouseAbi, functionName: "nextAuctionId" });
+    const balance = await pinned.getBalance({ address: manifest.contracts.escrowVault });
+    assertObserved("fresh nextAuctionId", nextAuctionId, 1n);
+    assertObserved("fresh escrow balance", balance, 0n);
+    return { preflight: "before-p1", profile, chainId: BASE_SEPOLIA_CHAIN_ID, roles, contracts: manifest.contracts,
+      nextAuctionId: nextAuctionId.toString(), escrowBalanceWei: balance.toString(), sourceVerification: "pending-not-evidenced" };
+  });
 }
 
 export function phaseEvidence(session, provenance, phase, verified, generatedAt = new Date().toISOString()) {
@@ -610,6 +652,13 @@ export function phaseEvidence(session, provenance, phase, verified, generatedAt 
 
 export async function writeSnapshot(filename, output) {
   await writeFile(filename, `${JSON.stringify(output, null, 2)}\n`, { flag: "wx" });
+}
+
+export async function assertExternalPreflightOutput(filename) {
+  const parent = await realpath(path.dirname(path.resolve(filename)));
+  const relative = path.relative(await realpath(REPO_ROOT), parent);
+  requireEvidence(relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative),
+    "Keep deployment preflight evidence outside the checkout.");
 }
 
 export function readOnlyClient(rpcUrl) {
@@ -622,7 +671,15 @@ async function main() {
   const args = parseArgs(process.argv.slice(2));
   let output;
   const client = readOnlyClient(args["rpc-url"]);
-  if (args.session) {
+  if (args.preflight) {
+    const sourceCommit = args["source-commit"];
+    await assertExternalPreflightOutput(args.output);
+    assertSessionSource({ sourceCommit });
+    const { manifest, provenance } = await loadCanonicalManifest();
+    const verified = await verifyFreshDeployment(client, manifest, { owner: args.owner, seller: args.seller,
+      feeRecipient: args["fee-recipient"], bidderA: args["bidder-a"], bidderB: args["bidder-b"] });
+    output = { generatedAt: new Date().toISOString(), sourceCommit, manifest: provenance, ...verified };
+  } else if (args.session) {
     const { session, manifest, provenance } = await loadSession(args.session);
     const verified = await verifyPhase(client, manifest, sessionContext(session, manifest, args.phase));
     output = phaseEvidence(session, provenance, args.phase, verified);
@@ -638,7 +695,7 @@ async function main() {
   }
   if (args.output) await writeSnapshot(path.resolve(args.output), output);
   else console.log(JSON.stringify(output, null, 2));
-  console.log(`[OK] Lifecycle phase ${args.phase}`);
+  console.log(args.preflight ? "[OK] Read-only deployment preflight before P1" : `[OK] Lifecycle phase ${args.phase}`);
 }
 
 const invokedAsScript = process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url;
