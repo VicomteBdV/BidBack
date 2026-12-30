@@ -14,10 +14,14 @@ import { AMOUNT_RANK_PROFILE as profile, assertExactRevertCall, assertExpectedLo
   calculateAmountRankScores } from "./local-lifecycle-core.mjs";
 import { calculateCanonicalEconomics } from "./verify-base-sepolia-lifecycle.mjs";
 import { ACTORS, expectedTransactions } from "./collect-base-sepolia-evidence.mjs";
+import { coreContractKeys } from "./deployment-json-validator.mjs";
 
 const root = new URL("../../", import.meta.url);
 const json = path => JSON.parse(readFileSync(new URL(path, root), "utf8"));
-const modules = ["ParamsController", "NFTVault", "EscrowVault", "DistributionVault", "ReputationAdapter", "AuctionHouse"];
+// Preserve DeployTestnet's constructor order. Solidity's NFTVault getter is nftVault.
+const moduleKeys = { ParamsController: "paramsController", NFTVault: "nftVault", EscrowVault: "escrowVault",
+  DistributionVault: "distributionVault", ReputationAdapter: "reputationAdapter", AuctionHouse: "auctionHouse" };
+const modules = Object.keys(moduleKeys);
 const nftArgs = ["BidBack Base Sepolia Smoke NFT - No Value", "BB-SMOKE"];
 const U = 10n ** 15n;
 const Q = 1n << 136n;
@@ -39,6 +43,7 @@ const scenarios = [
 ];
 
 function checkLedgers() {
+  assert.deepEqual(Object.values(moduleKeys).sort(), [...coreContractKeys].sort());
   const legacy = calculateCanonicalEconomics("legacy-capped-v1");
   const current = calculateCanonicalEconomics(profile);
   assert.deepEqual([legacy.rewardBidderB, legacy.sellerProceeds], [3800000000000000n, 25200000000000000n]);
@@ -77,6 +82,9 @@ function artifacts() {
       assert.equal(sha256(deployedBytecode.object), "0x" + expected.runtimeTemplateSha256);
     }
     contracts[name] = { abi, bytecode: bytecode.object, runtime: deployedBytecode.object };
+  }
+  for (const functionName of modules.slice(0, 5).map(name => moduleKeys[name])) {
+    encodeFunctionData({ abi: contracts.AuctionHouse.abi, functionName, args: [] });
   }
   return contracts;
 }
@@ -182,7 +190,7 @@ async function execute(client, compiled, report) {
     await send("owner", name, "transferOwnership", [owner]);
     assert.equal(await read(name, "owner"), owner);
   }
-  const contracts = Object.fromEntries(modules.map(k => [k[0].toLowerCase() + k.slice(1), addresses[k]]));
+  const contracts = Object.fromEntries(modules.map(name => [moduleKeys[name], addresses[name]]));
   for (const [getter, address] of Object.entries(contracts)) {
     if (getter !== "auctionHouse") assert.equal(await read(house, getter), address);
   }
