@@ -204,12 +204,20 @@ Use one row per attempt in the private evidence record. Include UTC, OS, Chromiu
 
 | Chromium configuration | Discovery / choice | Block comparison | Connect / reject / retry | Network / account / role isolation | Reconnect / exclusive prompts | Signed actions |
 | --- | --- | --- | --- | --- | --- | --- |
-| MetaMask alone | Observed in prior diagnostic | Unconfirmed | Pending | Pending | Pending | Separate approval |
+| MetaMask alone | Diagnostic selection and app discovery observed | Historical block matched | Rejection, pending state and retry observed | Switch in diagnostic and account changes in app observed. Distinct roles pending | Reconnected. Exclusive prompts pending | Separate approval |
 | Rabby alone | Pending | Pending | Pending | Pending | Pending | Separate approval |
 | MetaMask then Rabby | Pending | Pending | Pending | Pending | Pending | Separate approval |
 | Rabby then MetaMask | Pending | Pending | Pending | Pending | Pending | Separate approval |
 
 On 29 December 2026 the operator-started diagnostic from `f81eb2d` was reachable in Chrome. It listed only MetaMask, which was explicitly selected. Two comparisons returned **Unconfirmed**. That version did not identify the failing RPC or expose the wallet chain ID. These observations apply only to discovery and selection in that diagnostic. Repeat with the updated tool before drawing conclusions about the network or application.
+
+On 30 December 2026 in a dedicated Windows profile (Chrome 159.0.8154.113, MetaMask 13.61.1, checkout `a46ebb0`):
+
+- The diagnostic reported 31337. The first switch encountered an unconfigured network. After manual setup, a rejected switch left 31337 active. Rechecking enabled a retry. The accepted switch and recheck returned 84532. Browser and wallet matched the stored server reference for block 78145960 at 08:25:23 UTC.
+- The local application used the historical 84532 manifest. It recovered from a rejected connection, disabled the connection button while pending, restored the accepted session after reload and cleared the displayed account when disconnected during loading. It stayed disconnected on reload and reconnected on request.
+- Selecting an unauthorized second account in the extension left the first account visible in the app. After authorization, the header and activity switched together in both directions. On settled auction #2 the claims panel followed the account change. All five review buttons were disabled for both accounts. Discovery used bounded fallback. Neither account had a positive action to test.
+
+The application still needs coverage of active roles, wrong-network recovery, narrow layouts and multiple extensions. These observations precede the network copy correction. They do not verify a signed cycle or `amount-rank-v1`.
 
 Offline diagnostic regression: `node --test frontend/scripts/wallet-rehearsal.test.mjs`. Its jsdom providers and browser transport are simulated. The diagnostic runs outside the application and stores nothing.
 

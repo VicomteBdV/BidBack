@@ -1,4 +1,5 @@
 import React from "react";
+import * as chains from "@/lib/chains";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createPublicClient, createWalletClient, encodeAbiParameters, encodeEventTopics, encodeFunctionData, type Abi, type Address, type Hex } from "viem";
 import { auctionHouseAbi } from "@/contracts/auctionHouseAbi";
@@ -148,6 +149,17 @@ describe("WalletClaimPanel", () => {
     expect(writeContract).toHaveBeenCalledWith(expect.objectContaining({ functionName }));
     expect((writeContract.mock.calls[0] as unknown as [{ args?: unknown }])[0].args).toEqual(args);
     expect(providerA.request).not.toHaveBeenCalled();
+  });
+
+  it("shows a single Base Sepolia ID and no local RPC warning on a public target", async () => {
+    vi.spyOn(chains, "isLocalAnvilTarget", "get").mockReturnValue(false);
+    vi.spyOn(chains, "targetChainId", "get").mockReturnValue(84532);
+    vi.spyOn(chains, "targetChainLabel", "get").mockReturnValue("Base Sepolia 84532");
+    setupClaims({ expectedChainId: 84532 });
+    const label = await screen.findByText("Target network");
+    expect(label.nextElementSibling?.textContent).toBe("Base Sepolia 84532");
+    expect(screen.getByText(/Wallet-signed claims require your wallet/)).toBeVisible();
+    expect(screen.queryByText(/forwarded local Anvil RPC/i)).not.toBeInTheDocument();
   });
 
   it("keeps all simultaneously eligible finalized actions visible and marks global credits", async () => {

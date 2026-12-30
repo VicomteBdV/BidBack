@@ -1,4 +1,5 @@
 import React from "react";
+import * as chains from "@/lib/chains";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createPublicClient, createWalletClient, encodeAbiParameters, encodeEventTopics, formatEther } from "viem";
 import { useAccount } from "wagmi";
@@ -400,6 +401,17 @@ beforeEach(() => {
 });
 
 describe("WalletBidPanel", () => {
+  it("shows a single Base Sepolia ID and no local RPC warning on a public target", async () => {
+    vi.spyOn(chains, "isLocalAnvilTarget", "get").mockReturnValue(false);
+    vi.spyOn(chains, "targetChainId", "get").mockReturnValue(84532);
+    vi.spyOn(chains, "targetChainLabel", "get").mockReturnValue("Base Sepolia 84532");
+    setupBid();
+    const label = await screen.findByText("Target network");
+    expect(label.nextElementSibling?.textContent).toBe("Base Sepolia 84532");
+    expect(screen.getByText(/Your wallet must reach the configured RPC/)).toBeVisible();
+    expect(screen.queryByText(/forwarded local Anvil RPC/i)).not.toBeInTheDocument();
+  });
+
   it("keeps the additional payment, deposited cap and new cap distinct and returns focus after review", async () => {
     const { writeContract } = setupBid({ currentCap: 1_000_000_000_000_000_000n });
     const reviewButton = await screen.findByRole("button", { name: "Review increase" });

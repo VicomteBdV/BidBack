@@ -20,7 +20,7 @@ import { escrowVaultAbi } from "@/contracts/escrowVaultAbi";
 import { readAuctionFormula, amountRankMaximum } from "@/lib/auctionFormula";
 import { getBidActionState, parseBidAmount, sameAddress } from "@/lib/auctionActionState";
 import type { SerializedAuction } from "@/lib/auctionTypes";
-import { targetChainId, targetChainLabel } from "@/lib/chains";
+import { isLocalAnvilTarget, targetChainId, targetChainLabel } from "@/lib/chains";
 import { fetchDeployment, type Deployment } from "@/lib/deployment";
 import { formatEth, shortenAddress } from "@/lib/format";
 import {
@@ -911,7 +911,7 @@ export function WalletBidPanel({
   const auctionOpen = auction.state === 0;
   const auctionChainTimestamp = parseChainTimestamp(auction.chainTimestamp);
   const targetBindingError = expectedChainId !== targetChainId
-    ? `This auction was loaded for chain ${expectedChainId}, but wallet bidding is configured for ${targetChainLabel} (${targetChainId}). Bidding is locked.`
+    ? `This auction was loaded for chain ${expectedChainId}, but wallet bidding is configured for ${targetChainLabel}. Bidding is locked.`
     : deployment && !sameAddress(expectedAuctionHouse, deployment.contracts.auctionHouse)
       ? `The displayed AuctionHouse (${expectedAuctionHouse}) does not match the configured AuctionHouse (${deployment.contracts.auctionHouse}). Bidding is locked.`
       : null;
@@ -1949,7 +1949,7 @@ export function WalletBidPanel({
         </div>
         <div className="transaction-studio-bid-identity">
           <InfoItem label="Signing wallet" value={address ? shortenAddress(address) : "Not connected"} mono />
-          <InfoItem label="Target network" value={`${targetChainLabel} (${targetChainId})`} />
+          <InfoItem label="Target network" value={targetChainLabel} />
           <InfoItem label="Wallet network" value={!isConnected ? "Not connected"
             : walletChain.status === "checking" ? "Checking..."
             : walletChain.status === "unavailable" || walletChain.chainId === null ? "Not verified" : String(walletChain.chainId)} />
@@ -1965,7 +1965,7 @@ export function WalletBidPanel({
       {isReviewingBid ? <div ref={reviewRef} tabIndex={-1} aria-label="Review your bid" className="bid-review-focus mt-4">
         <div className="transaction-studio-bid-identity mb-4">
           <InfoItem label="Signing wallet" value={address ? shortenAddress(address) : "Not connected"} mono />
-          <InfoItem label="Target network" value={`${targetChainLabel} (${targetChainId})`} />
+          <InfoItem label="Target network" value={targetChainLabel} />
           <InfoItem label="Wallet network" value={!isConnected ? "Not connected"
             : walletChain.status === "checking" ? "Checking..."
             : walletChain.status === "unavailable" || walletChain.chainId === null ? "Not verified" : String(walletChain.chainId)} />
@@ -1993,7 +1993,7 @@ export function WalletBidPanel({
       <p className="bid-economic-note transaction-studio-economic-note">
         If you lose, 100% of your deposited cap is refundable after finalization. If you win, any surplus above the final price is refundable. Network gas is separate and is not refunded. Redistribution is conditional, funded only from net premium, and may be zero.
       </p>
-      <p className="transaction-studio-rpc-note">Your wallet must reach the configured RPC. A forwarded local Anvil RPC may be unavailable to browser wallets.</p>
+      <p className="transaction-studio-rpc-note">Your wallet must reach the configured RPC.{isLocalAnvilTarget && " A forwarded local Anvil RPC may be unavailable to browser wallets."}</p>
       <WalletTransactionStatus title="Wallet bid" status={txStatus} />
       {storageRecoveryError ? <StateNotice tone="error" title="Recovery storage unavailable" className="mt-4">
         {storageRecoveryError}
@@ -2030,7 +2030,7 @@ export function WalletBidPanel({
       <TechnicalDisclosure summary="Bid network and contract details" description="Verify the wallet and target used for this bid." className="mt-4">
         <div className="grid min-w-0 gap-3 text-sm">
           <InfoItem label="Wallet" value={address ? shortenAddress(address) : "Not connected"} mono />
-          <InfoItem label="Target chain" value={`${targetChainLabel} (${targetChainId})`} />
+          <InfoItem label="Target chain" value={targetChainLabel} />
           <InfoItem label="Wallet chain" value={!isConnected ? "Not connected"
             : walletChain.status === "checking" ? "Checking..."
             : walletChain.status === "unavailable" || walletChain.chainId === null ? "Not verified" : String(walletChain.chainId)} />
