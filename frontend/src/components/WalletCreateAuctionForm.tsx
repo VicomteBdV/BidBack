@@ -566,7 +566,7 @@ export function WalletCreateAuctionForm() {
 
       <div className="transaction-studio-context transaction-studio-wallet-strip mt-5">
         <InfoItem label="Connected wallet" value={address ? shortenAddress(address) : "Not connected"} mono />
-        <InfoItem label="Target network" value={`${targetChainLabel} (${targetChainId})`} />
+        <InfoItem label="Target network" value={targetChainLabel} />
         <InfoItem label="Wallet network" value={chainId ? String(chainId) : "Not connected"} />
       </div>
 
@@ -732,7 +732,7 @@ export function WalletCreateAuctionForm() {
         className="mt-5"
       >
         <div className="grid gap-3 text-sm text-slate-300 md:grid-cols-2 lg:grid-cols-4">
-          <InfoItem label="Target chain" value={`${targetChainLabel} (${targetChainId})`} />
+          <InfoItem label="Target chain" value={targetChainLabel} />
           <InfoItem label="Wallet chain" value={chainId ? String(chainId) : "Not connected"} />
           <InfoItem label="Deployment chain" value={context ? String(context.chainId) : "Not loaded"} />
           <InfoItem label="AuctionHouse" value={context ? shortenAddress(context.auctionHouse) : "Not loaded"} mono />

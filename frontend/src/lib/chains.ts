@@ -45,8 +45,10 @@ export const targetWalletRpcUrl = resolveWalletRpcUrl(
 
 export const targetBlockExplorerUrl = cleanEnv(process.env.NEXT_PUBLIC_BLOCK_EXPLORER_URL) ?? "";
 
-export const targetChainLabel =
-  targetChainId === anvilChainId ? "Anvil 31337" : `${targetChainName} ${targetChainId}`;
+const displayName = targetChainId === anvilChainId ? "Anvil" : targetChainName;
+export const targetChainLabel = displayName.endsWith(` ${targetChainId}`)
+  ? displayName
+  : `${displayName} ${targetChainId}`;
 
 export const isLocalAnvilTarget = targetChainId === anvilChainId;
 

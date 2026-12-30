@@ -394,7 +394,7 @@ export function WalletFinalizePanel({
 
       <div className="transaction-studio-finalize-context mt-4">
         <InfoItem label="Wallet" value={address ? shortenAddress(address) : "Not connected"} mono />
-        <InfoItem label="Target network" value={`${targetChainLabel} (${targetChainId})`} />
+        <InfoItem label="Target network" value={targetChainLabel} />
         <InfoItem label="Wallet network" value={chainId ? String(chainId) : "Not connected"} />
         <InfoItem label="Auction end time" value={formatTimestamp(auction.endTime)} />
         <InfoItem label="Finalized" value={auction.finalized ? "Yes" : "No"} />
@@ -475,7 +475,7 @@ export function WalletFinalizePanel({
         className="mt-4"
       >
         <div className="grid gap-3 text-sm text-slate-300 md:grid-cols-3">
-          <InfoItem label="Target chain" value={`${targetChainLabel} (${targetChainId})`} />
+          <InfoItem label="Target chain" value={targetChainLabel} />
           <InfoItem label="Wallet chain" value={chainId ? String(chainId) : "Not connected"} />
           <InfoItem label="AuctionHouse" value={deployment ? shortenAddress(deployment.contracts.auctionHouse) : "Not loaded"} mono />
         </div>
