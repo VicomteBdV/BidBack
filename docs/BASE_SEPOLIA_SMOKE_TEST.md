@@ -143,6 +143,31 @@ This fresh-only check rejects reuse of any August core address. It expects next 
 
 Compare SHA, manifest checksum, roles, profile, reported formula and next ID with the intended schema 2 session and first snapshot. The standalone report is **not** an input to the collector or one of its eleven phases. Recheck the next ID before T2. On any discrepancy, stop and retain the evidence. Never retry a pending transaction blindly. A manifest rollback cannot reverse a broadcast. Preserve access to existing claims and review recovery under section 10.
 
+### Five-role rehearsal and signing boundary
+
+The canonical cycle has **28 direct transactions** on a fresh instance. Count six core creations, three vault bindings, six transfers to the temporary owner, one NFT creation, one mint and T1-T11. There are five roles, with deployer = owner and a **different** fee recipient. Stop if a wallet substitutes a batch, delegation, relay, additional approval or different sender. The current isolated setup UI requires the same deployer, owner and fee account. It cannot run this five-role procedure. Its unsigned artifacts can still be checked offline.
+
+Before selecting any signer, resolve these dependencies explicitly.
+
+- Use a separately reviewed path that preserves wallet confirmations and separate fee custody. The Foundry broadcast scripts require operator signing material. Do not hand keys to an agent or treat an unsigned plan as authority to sign.
+- The existing sync command expects a Foundry broadcast. The session parser accepts only Foundry provenance. A wallet-based deployment requires an approved manifest import and provenance path before use. Never invent a Foundry broadcast or edit the historical manifest to satisfy the check.
+- Obtain separate decisions for funding, core creations, privileged bindings and ownership, and P1 plus the signed lifecycle. Estimate value plus twice the current all-in network fee for each transaction, including L1 data charges. Local gas units are a planning input. Recheck account, network, recipient, value and fees in the selected wallet. Stop on any security warning or unresolved operation.
+
+From a clean source revision with LF Solidity files, run the following in a disposable development environment with the locked frontend dependencies, Forge and Anvil. Use fresh private output paths outside the checkout. The default run starts its own loopback Anvil with no wallet accounts and uses synthetic addresses on chain 31337. It accepts no RPC, key, public deployment or wallet inputs.
+
+```bash
+forge build
+node frontend/scripts/rehearse-amount-rank.mjs --check-ledgers
+node frontend/scripts/rehearse-amount-rank.mjs --check-artifacts
+node frontend/scripts/rehearse-amount-rank.mjs
+```
+
+The two offline modes check arithmetic and compiled artifacts separately. Require a full clean run before a public decision. Keep the report with source revision, core tree, compiler settings, artifact source, NFT hashes, receipt references and gas. Match all six creation bytecodes and runtime digests against the setup bundle. The reference build uses solc 0.8.24, Cancun, optimizer 200 and via IR. FullMath is internal and requires no separate deployment. A dirty checkout or stale build cannot establish provenance.
+
+The full run checks T1-T11 against the collector's calldata, 20-field parameters, five model getters, timing, actual wallet balance changes net of gas, each payout, duplicate custom errors and empty contracts. It resumes refund confirmation from a serialized hash using a fresh read client. This tests recovery after submission with a known hash. If a hash is missing, stop and investigate the original account, nonce and history. Never resend on timeout. After an interrupted local run check that its Anvil process has exited before starting fresh.
+
+Two extra **local-only** auctions introduce a sixth actor C. In units of 0.001 ETH, A12/B15/C18/B22/A30 gives losing scores 16 for B and 12 for C after scaling. Their rewards are 5428571428571429 and 4071428571428571 wei. A12/B15/C18/A(30 plus 2 wei) gives equal losing scores. First participation gives B the odd wei. Neither case belongs in the five-role session. The full report has 59 transactions including the 28 canonical transactions. The frontend integration test requires this run on GitHub Actions. A frontend-only test run without Anvil cannot establish EVM execution.
+
 ## 6. Read-Only Verifier
 
 The verifier creates only a Viem public client. It does not import a wallet account, read a private key, sign, broadcast, or modify on-chain state.
@@ -190,7 +215,17 @@ The verifier prints `[OK]` only after the phase succeeds. Divergence exits non-z
 
 Expected: NFT bytecode exists and `ownerOf(1) = W_SELLER`.
 
-### T1 — NFT approval
+For a new schema 2 run, record the direct CREATE hash as `P1` and the separate `mint(W_SELLER)` hash as `P1_MINT`. Check the creation receipt and runtime against the clean local report before minting. Mint is permissionless on this helper. Stop if the first token was already minted. After the mint, prepare the session described in section 14 and run this read-only check before T1.
+
+```bash
+node frontend/scripts/verify-smoke-mint.mjs \
+  --rpc-url "$BIDBACK_RPC_URL" --session /absolute/evidence-workspace/session.json \
+  --creation-hash "$P1" --mint-hash "$P1_MINT"
+```
+
+Retain stdout privately outside the snapshots directory. Require the exact session, manifest checksum, roles and CREATE hash. Compare `creation.inputKeccak256` and `runtimeKeccak256` with `nftCreationInputKeccak256` and `nftRuntimeKeccak256` from the independent build. A successful read alone does not establish source identity. Require owner, mint recipient, token 1, Transfer log, no prior token or vault operator approval and a stable block history. Stop on any mismatch. Bind the report to the same P1 in the twelve-hash collector. Keep P1_MINT separately. Confirm its block precedes T1 and recheck all recorded block hashes at review. Never add a thirteenth key to the collector input.
+
+### T1 - NFT approval
 
 `W_SELLER` calls `approve(NFTVault, tokenId)`.
 
@@ -228,7 +263,12 @@ Do not manipulate time. Wait until the public-chain timestamp is greater than `e
 
 `W_SELLER` calls `finalizeAuction(auctionId)`.
 
-Run `after-finalize`. Expected: finalized, A winner, final price `0.030`, fee `0.001`, B refund `0.015`, B entitlement and reserve `0.0038`, seller credit `0.0252`, fee credit `0.001`, escrow `0.045`.
+Run `after-finalize`. A wins at `0.030`. Fee credit is `0.001`, B refund is `0.015` and escrow is `0.045`. Use the session profile for all variable checks below, in ETH.
+
+| Profile | T6 B entitlement and reserve | T6 seller credit | T9 escrow | T9 claimed and T11 assigned/claimed |
+| --- | ---: | ---: | ---: | ---: |
+| `amount-rank-v1` | 0.0095 | 0.0195 | 0.0205 | 0.0095 |
+| `legacy-capped-v1` | 0.0038 | 0.0252 | 0.0262 | 0.0038 |
 
 ### T7 — Winner claims NFT
 
@@ -246,7 +286,7 @@ Expected: refund flag true, full refund remains readable as `0.015`, escrow `0.0
 
 `W_B` calls `DistributionVault.claim(auctionId)` and then run `after-reward`.
 
-Expected: reward flag true, total claimed `0.0038`, reserve zero, escrow `0.0262`.
+Require the reward flag, zero reserve and the T9 claimed and escrow amounts in the profile table at T6.
 
 ### T10 — Seller withdraws
 
@@ -258,7 +298,7 @@ Expected: seller credit zero, fee credit `0.001`, escrow `0.001`.
 
 `W_FEE` calls `withdrawProtocolFees()` and then run `final`.
 
-Expected: all credits and reserve zero, assigned equals claimed `0.0038`, claim flags true, NFT owned by A, escrow zero.
+Require zero credits, reserve and escrow, assigned equal to claimed per the T6 table, claim flags true and NFT owned by A.
 
 ## 8. Evidence to Retain for Each Run
 
