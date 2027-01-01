@@ -37,6 +37,25 @@ describe("active connector authority with real wagmi state and viem clients", ()
     expect(connectorA.getProvider).not.toHaveBeenCalled();
   });
 
+  it("rechecks the reviewed setup after the last asynchronous read and before the native prompt", async () => {
+    const { config, connectorB, providerB } = setup();
+    let active = true;
+    const guard = vi.fn(raw => {
+      expect(raw).toBe(providerB);
+      if (!active) throw new Error("Review expired");
+    });
+    const provider = await getConnectedWalletProvider(config, connectorB, account, guard);
+    const original = providerB.request.getMockImplementation()!;
+    providerB.request.mockImplementation(async request => {
+      const value = await original(request);
+      if (request.method === "eth_chainId") active = false;
+      return value;
+    });
+    await expect(provider.request({ method: "eth_sendTransaction", params: [{ from: account }] })).rejects.toThrow("Review expired");
+    expect(guard).toHaveBeenCalledOnce();
+    expect(providerB.request).not.toHaveBeenCalledWith(expect.objectContaining({ method: "eth_sendTransaction" }));
+  });
+
   it.each(["disconnect", "connector", "account", "provider"])("refuses %s changes after preflight", async (change) => {
     const { config, connectorA, connectorB, providerA, providerB } = setup();
     const provider = await getConnectedWalletProvider(config, connectorB, account);

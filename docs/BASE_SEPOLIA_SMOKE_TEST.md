@@ -104,11 +104,11 @@ Hamilton behavior; the separate synthetic vectors cover arithmetic cases.
 
 ## 5. Prerequisites
 
-Before any public transaction:
+Apply the following gates in order, obtaining separate authorization before each public stage.
 
 1. Validate the approved commit in Codespaces with the commands in section 13.
 2. Complete the fresh core deployment under `docs/TESTNET_DEPLOYMENT_RUNBOOK.md` with separately approved broadcast authority.
-3. Generate and validate `frontend/public/deployments/84532.json`.
+3. For extensions, generate and independently verify the private step-15 manifest outside the checkout. For Foundry only, validate `frontend/public/deployments/84532.json` in a separately approved isolated checkout.
 4. Verify source, bytecode, owner, fee recipient, exact parameters and module wiring.
 5. Configure the local frontend for Base Sepolia and keep `ENABLE_LOCAL_DEV_ACTIONS=false` or unset.
 6. Confirm local-dev forms and panels are absent while wallet-signed and read-only surfaces remain available.
@@ -124,12 +124,12 @@ Before any public transaction:
 | --- | --- |
 | Prepare | Approved source SHA, local amount-rank lifecycle and release checks, five isolated role accounts, manual browser rehearsal and aligned testnet configuration. Verify the signing procedure with the operator outside agent control. |
 | Authorize funding and core broadcast separately | Re-estimate gas and confirm valueless balances. Section 3 targets total 0.112 test ETH including the 0.045 deposits, not a gas quote. Review the DeployTestnet dry run, six creations, three vault links and six ownership transfers. Retain all receipts privately. No paid service is implied. |
-| Verify before P1 | Review constructors, source, bytecode, ownership and wiring. Generate and independently review the six-address manifest under the deployment runbook. Preserve the previous manifest and record the deployment SHA separately from the clean tooling/build SHA containing the new manifest. Validate the manifest and run the check below. |
+| Verify before P1 | Review constructors, source, bytecode, ownership and wiring. Generate and independently review the six-address manifest under the deployment runbook. Preserve the previous manifest. Record deployment and tooling/build SHAs. For extensions use the private step-15 preflight. Only the Foundry workflow uses a checkout containing a new manifest and the command below. |
 | Authorize P1 and T1–T11 separately from core deployment | Confirm role control, test NFT, direct calls, current fees, two-hour timing and recovery availability. Stop for any drift or unexpected prompt. Collect schema 2 phases and receipts under section 14. Reconcile section 4 and review browser evidence independently. |
 
 The manual GitHub wallet check reads the current manifest and expects historical auction #2. Keep the historical main target until a separate cutover decision covers access to prior auctions and the workflow's target. Use an isolated, reviewed manifest revision for the new session. Never interpret a fresh auction #1 as the August record.
 
-After core deployment and **before deploying the test NFT**, use the clean approved tooling checkout. Supply public role addresses and a new private output path outside the checkout and snapshots directory.
+**Foundry path only.** After core deployment and **before deploying the test NFT**, use the clean approved tooling checkout. Supply public role addresses and a new private output path outside the checkout and snapshots directory.
 
 ```bash
 npm --prefix frontend run verify:base-sepolia:lifecycle -- \
@@ -145,12 +145,12 @@ Compare SHA, manifest checksum, roles, profile, reported formula and next ID wit
 
 ### Five-role rehearsal and signing boundary
 
-The canonical cycle has **28 direct transactions** on a fresh instance. Count six core creations, three vault bindings, six transfers to the temporary owner, one NFT creation, one mint and T1-T11. There are five roles, with deployer = owner and a **different** fee recipient. Stop if a wallet substitutes a batch, delegation, relay, additional approval or different sender. The current isolated setup UI requires the same deployer, owner and fee account. It cannot run this five-role procedure. Its unsigned artifacts can still be checked offline.
+The canonical cycle has **28 direct transactions** on a fresh instance. Count six core creations, three vault bindings, six transfers to the temporary owner, one NFT creation, one mint and T1-T11. There are five roles, with deployer = owner and a **different** fee recipient. Stop if a wallet substitutes a batch, delegation, relay, additional approval or different sender. Use the [version 2 isolated setup](TESTNET_DEPLOYMENT_RUNBOOK.md#five-wallet-extension-procedure) for this procedure. The original version 1 single-account setup remains separate.
 
 Before selecting any signer, resolve these dependencies explicitly.
 
 - Use a separately reviewed path that preserves wallet confirmations and separate fee custody. The Foundry broadcast scripts require operator signing material. Do not hand keys to an agent or treat an unsigned plan as authority to sign.
-- The existing sync command expects a Foundry broadcast. The session parser accepts only Foundry provenance. A wallet-based deployment requires an approved manifest import and provenance path before use. Never invent a Foundry broadcast or edit the historical manifest to satisfy the check.
+- Foundry sync and the canonical before-P1 command above target the repository manifest. For extension deployments use the dedicated wallet importer and its independent preflight at step 15. Never invent a Foundry broadcast or edit the historical manifest.
 - Obtain separate decisions for funding, core creations, privileged bindings and ownership, and P1 plus the signed lifecycle. Estimate value plus twice the current all-in network fee for each transaction, including L1 data charges. Local gas units are a planning input. Recheck account, network, recipient, value and fees in the selected wallet. Stop on any security warning or unresolved operation.
 
 From a clean source revision with LF Solidity files, run the following in a disposable development environment with the locked frontend dependencies, Forge and Anvil. Use fresh private output paths outside the checkout. The default run starts its own loopback Anvil with no wallet accounts and uses synthetic addresses on chain 31337. It accepts no RPC, key, public deployment or wallet inputs.
@@ -164,7 +164,7 @@ node frontend/scripts/rehearse-amount-rank.mjs
 
 The two offline modes check arithmetic and compiled artifacts separately. Require a full clean run before a public decision. Keep the report with source revision, core tree, compiler settings, artifact source, NFT hashes, receipt references and gas. Match all six creation bytecodes and runtime digests against the setup bundle. The reference build uses solc 0.8.24, Cancun, optimizer 200 and via IR. FullMath is internal and requires no separate deployment. A dirty checkout or stale build cannot establish provenance.
 
-The full run checks T1-T11 against the collector's calldata, 20-field parameters, five model getters, timing, actual wallet balance changes net of gas, each payout, duplicate custom errors and empty contracts. It resumes refund confirmation from a serialized hash using a fresh read client. This tests recovery after submission with a known hash. If a hash is missing, stop and investigate the original account, nonce and history. Never resend on timeout. After an interrupted local run check that its Anvil process has exited before starting fresh.
+The full run compares the 17 owner operations to the wallet sequence (addresses, calldata, value and emitted topics/data) on 31337 without presenting synthetic transactions as Base Sepolia evidence. It checks T1-T11 against the collector's calldata, 20-field parameters, five model getters, timing, actual wallet balance changes net of gas, each payout, duplicate custom errors and empty contracts. It resumes refund confirmation from a serialized hash using a fresh read client. This tests recovery after submission with a known hash. If a hash is missing, stop and investigate the original account, nonce and history. Never resend on timeout. After an interrupted local run check that its Anvil process has exited before starting fresh.
 
 Two extra **local-only** auctions introduce a sixth actor C. In units of 0.001 ETH, A12/B15/C18/B22/A30 gives losing scores 16 for B and 12 for C after scaling. Their rewards are 5428571428571429 and 4071428571428571 wei. A12/B15/C18/A(30 plus 2 wei) gives equal losing scores. First participation gives B the odd wei. Neither case belongs in the five-role session. The full report has 59 transactions including the 28 canonical transactions. The frontend integration test requires this run on GitHub Actions. A frontend-only test run without Anvil cannot establish EVM execution.
 
@@ -211,7 +211,7 @@ The verifier prints `[OK]` only after the phase succeeds. Divergence exits non-z
 
 ### P1 — Test-only NFT preparation
 
-`W_OWNER` deploys `LocalERC721` through `DeployBaseSepoliaSmokeNft.s.sol`; its first token is minted to `W_SELLER`.
+Choose one authorized route only. With an extension, W_OWNER creates LocalERC721 at step 16 and separately mints token 1 to W_SELLER at step 17 of the [five-wallet procedure](TESTNET_DEPLOYMENT_RUNBOOK.md#five-wallet-extension-procedure). For Foundry only, W_OWNER deploys through `DeployBaseSepoliaSmokeNft.s.sol`. Never run both routes.
 
 Expected: NFT bytecode exists and `ownerOf(1) = W_SELLER`.
 
@@ -379,7 +379,7 @@ This procedure prepares evidence for a **separately authorized future session**.
 
 ### Prepare the public session
 
-Copy [SESSION_TEMPLATE.json](./evidence/base-sepolia/SESSION_TEMPLATE.json) into a new evidence workspace **outside the Git checkout** and replace every placeholder. The committed template is deliberately invalid until completed. Store the session, hash input, snapshots, and output in that external workspace; never commit future real run data as part of this implementation lot.
+For the wallet path, use the generated schema 2 session and its neighboring journal and manifest from the [extension procedure](TESTNET_DEPLOYMENT_RUNBOOK.md#five-wallet-extension-procedure). Preserve the wallet manifest filename and exact bytes. For the Foundry path, copy [SESSION_TEMPLATE.json](./evidence/base-sepolia/SESSION_TEMPLATE.json) into a new evidence workspace **outside the Git checkout** and replace every placeholder. The committed template is deliberately invalid until completed. Store the session, hash input, snapshots, and output in that external workspace; never commit future real run data as part of this implementation lot.
 
 For historical legacy verification use schema version `1`, chain ID `84532`, a unique lowercase run ID (letters, digits and hyphens; at most 80 characters), the exact approved 40-character lowercase source SHA, and the literal repository-relative manifest path `frontend/public/deployments/84532.json`. Supply five valid, non-zero, pairwise distinct public role addresses. NFT address must be valid and non-zero; token ID is a decimal uint256 string. Auction ID is the positive decimal `nextAuctionId` observed before creation. Do not assume the historical auction ID `2`.
 
@@ -421,7 +421,7 @@ execution and archival authorization.
 
 ### Preflight and phase persistence
 
-Check out the approved source with a clean tracked and untracked worktree, align the browser build/runtime environment, run the controlled-environment validator in `TESTNET_READINESS.md`, and complete the deployment/source/role checks in sections 1–5. Review the manifest's exact bytes before the run. The session loader resolves its manifest from the script's repository root regardless of the command's working directory; it rejects redirected manifest symlinks. It reuses deployment JSON validation, requires precisely the six non-zero core addresses and retains `generatedAt`, `source`, and SHA-256 of the file bytes.
+Check out the approved source with a clean tracked and untracked worktree, align the browser build/runtime environment, run the controlled-environment validator in `TESTNET_READINESS.md`, and complete the deployment/source/role checks in sections 1–5. Review the manifest's exact bytes before the run. A controlled-environment check against the historical deployment cannot certify an isolated marketplace for the new wallet manifest. Stop before T1 until that target is separately approved and independently matched. For Foundry provenance the session loader resolves its manifest from the script's repository root regardless of the command's working directory; it rejects redirected manifest symlinks. It reuses deployment JSON validation, requires precisely the six non-zero core addresses and retains `generatedAt`, `source`, and SHA-256 of the file bytes.
 
 For a separately authorized public session, after P1 preparation and T1 approval but **before T2 creation**, persist the `before-create` preflight:
 
@@ -509,6 +509,6 @@ Assembly verifies current `final`, performs five block-pinned `eth_call` duplica
 
 ### Manual evidence and remaining limits
 
-The machine package is a review artifact, not the Orchestrator's verdict or a readiness-gate approval. Independently retain browser/OS/MetaMask/Rabby versions; selected connector/account; frontend build SHA and configuration alignment; wallet prompts, network switching and rejection/recovery observations; redacted screenshots; explorer/source and constructor verification; core deployment/wiring/ownership receipts; and anomaly/retry notes. Session SHA consistency does not prove a served browser build. The collector explicitly marks source verification, core deployment transaction evidence and manual wallet observations as pending/not evidenced; P1 supplies the separate test-only NFT deployment receipt.
+The machine package is a review artifact, not the Orchestrator's verdict or a readiness-gate approval. Independently retain browser/OS/MetaMask/Rabby versions; selected connector/account; frontend build SHA and configuration alignment; wallet prompts, network switching and rejection/recovery observations; redacted screenshots; explorer/source and constructor verification; core deployment/wiring/ownership receipts; and anomaly/retry notes. Session SHA consistency does not prove a served browser build. For Foundry provenance the collector marks core deployment evidence as pending. For extension provenance it retains the 15 verified core records and the separate mint evidence and rechecks their canonical blocks. Both paths still require source verification and manual wallet observations. P1 supplies the test-only NFT deployment receipt. Keep the entire output private, including files with historical public-evidence names.
 
 Lot 7 adds tooling and deterministic mock tests only. Manual MetaMask and Rabby validation, a second Base Sepolia execution, controlled hosting/access, source-verification evidence, monitoring/support/incident handling and independent evidence review remain open. No Controlled beta-ready claim or other readiness-gate advancement follows from this lot.

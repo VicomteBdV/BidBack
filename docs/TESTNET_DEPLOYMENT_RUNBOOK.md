@@ -33,6 +33,64 @@ Prepare five distinct public addresses:
 
 The owner EOA is temporary testnet administration, not production governance.
 
+## Five-wallet extension procedure
+
+**Preparation only.** Keep four separate approvals for funding, six creations, nine administrative calls and the signed cycle (two NFT operations plus T1-T11). A merge, checkbox, valid receipt or private manifest grants none of these. Keep the public deployment and existing claims available. Changing the marketplace target or publishing any evidence requires a separate decision. The Foundry signing and sync instructions below apply only to the Foundry path. Never convert an extension journal into a Foundry broadcast.
+
+### Before connecting
+
+1. Use a clean, approved checkout with LF Solidity sources, Node 22 and locked dependencies. Compare the six artifacts and the separate LocalERC721 build with `node frontend/scripts/rehearse-amount-rank.mjs --check-artifacts` after compilation. Require the complete [Anvil rehearsal](BASE_SEPOLIA_SMOKE_TEST.md#five-role-rehearsal-and-signing-boundary) and independent reviews.
+2. Build the isolated static setup with `RENDER_GIT_COMMIT="$(git rev-parse HEAD)" node frontend/scripts/build-testnet-setup.mjs` from the root. Review the build inputs, compare `setup-build.json` with that checkout and serve only the approved static export on the controlled origin. A matching build stamp is an operator assertion. It cannot authenticate an untrusted site. Never use a copied fragment without comparing every role and the full SHA out of band.
+3. Keep the following JSON in an external private folder. Replace the placeholders with EIP-55 addresses and the full lowercase SHA. Only the two owner fields coincide. Use five test-only accounts with no code, no real assets and no competing pending transaction. Separately verify role control and wallet behavior, including changing accounts. Append `#setup=` plus the URI-encoded JSON to the reviewed setup address locally. Do not share links or evidence.
+
+```json
+{
+  "version": 2,
+  "chainId": 84532,
+  "sourceCommit": "<reviewed SHA>",
+  "roles": {
+    "deployer": "<W_OWNER>",
+    "finalOwner": "<W_OWNER>",
+    "feeRecipient": "<W_FEE>",
+    "seller": "<W_SELLER>",
+    "bidderA": "<W_A>",
+    "bidderB": "<W_B>"
+  }
+}
+```
+
+A version 1 link or journal retains its original single-account, 15-operation semantics, including supported historical relay recovery. Never change its version or reuse a deployer with an unresolved checkpoint. Version 2 uses the same account lock and storage namespace to detect conflicts. Use one browser profile, origin and tab for all setup steps. Browser locks cannot exclude other devices.
+
+### Stop after six and again after fifteen
+
+Use only the selected extension and explicit personal confirmations on 84532. Verify identity, network, recipient, calldata, gas and balance before each request. Require value plus twice total network fees including L1 data. The UI caps execution fees only. Stop for any warning, account switch, increased fee, nonzero setup value, batch, delegation, relay or unsupported transaction. Use direct type 2 transactions for all 17 owner steps. Wait for verification after each. Two observed confirmations do not establish L1 finality.
+
+- **Deployment authorization** covers ParamsController, NFTVault, EscrowVault, DistributionVault, ReputationAdapter and AuctionHouse in that order. Verify the last constructor pays W_FEE.
+- **Administrative authorization** covers setting AuctionHouse on NFTVault, EscrowVault and DistributionVault once each, then six ownership confirmations in creation order to W_OWNER. Export the 15-step journal and pause.
+- Independently verify the 15 transactions using a trusted read-only RPC with historical state, raw receipts and canonical block support. Use an independently retained configuration and a new private output directory. Commands below run from the approved clean checkout. The RPC URL is runtime-only.
+
+```bash
+node frontend/scripts/wallet-manifest.mjs --rpc-url "$BIDBACK_RPC_URL" \
+  --config "$PRIVATE/config.json" --journal "$PRIVATE/bidback-five-wallet-15.json" \
+  --output "$PRIVATE/core"
+```
+
+Review `deployment-proof.json`, `preflight.json` and the six-address `wallet-<sha256>.json`. Its deterministic timestamp is the final ownership block UTC. The `wallet-extension-v2:` source binds the SHA-256 of the reconstructed core proof, including source, artifacts, configuration, nonce, block identities and ordered receipts. The filename binds the exact manifest bytes. Verify all six sources and constructors independently. Confirm the preflight is current, the 20 parameters, formula, permissions, fresh auction ID 1 and zero escrow agree. This is the before-P1 check for this path. Repeat in a new directory if stale. The UI asks for personal attestation of independent review. It cannot grant approval or prove who controlled an address.
+
+### Separate test NFT and session
+
+Only after signed-cycle approval, deploy the pinned valueless LocalERC721 contract (P1) with the fixed name and symbol, then separately mint token 1 to W_SELLER. No product mint or marketplace route is provided here. Anyone can mint before confirmation. A pending simulation cannot reserve the next ID. Stop if the next ID, event, owner, approvals or code differs. Never retry with token 2. Export the final 17-step journal and compare it with the original manifest. Supply its exact path as `$CORE_MANIFEST`.
+
+```bash
+node frontend/scripts/wallet-manifest.mjs --rpc-url "$BIDBACK_RPC_URL" \
+  --config "$PRIVATE/config.json" --journal "$PRIVATE/bidback-five-wallet-17.json" \
+  --manifest "$CORE_MANIFEST" --run-id "$RUN_ID" --output "$PRIVATE/verified"
+```
+
+Keep `session.json`, `wallet-setup.json` and its checksummed manifest together. Keep the independent `smoke-mint.json` outside the snapshot directory. Verify the single Transfer from zero to the seller before T1. The schema 2 verifier and collector rebuild the evidence from the chain on import, including historical state at ownership and mint even after settlement. Use [the session commands](BASE_SEPOLIA_SMOKE_TEST.md) only after independently aligning and approving an isolated marketplace target. P1 remains CREATE. Its separate mint is outside the twelve action hashes and eleven snapshots.
+
+If interrupted, preserve local storage and export the checkpoint. Resolve the original wallet, account, nonce and hash. Re-verify without resending. Import never overwrites a different journal. A pending or unknown result, lost state, inconsistent source, unsupported RPC, changed block, reverted operation or unexpected token requires investigation before proceeding. A recorded refusal may be reviewed again after fresh checks. An inconsistent mined transaction or a consumed nonce may require abandoning this candidate and getting a new decision. Restoring a manifest cannot reverse chain state.
+
 ## Pre-Broadcast Validation
 
 Run the full Windows or Codespaces validation suite documented in `BASE_SEPOLIA_SMOKE_TEST.md`. Review the exact commit and require a clean approved diff.

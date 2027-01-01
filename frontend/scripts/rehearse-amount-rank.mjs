@@ -14,6 +14,7 @@ import { AMOUNT_RANK_PROFILE as profile, assertExactRevertCall, assertExpectedLo
   calculateAmountRankScores } from "./local-lifecycle-core.mjs";
 import { calculateCanonicalEconomics } from "./verify-base-sepolia-lifecycle.mjs";
 import { ACTORS, expectedTransactions } from "./collect-base-sepolia-evidence.mjs";
+import { smokeRuntime, walletSequence } from "../src/lib/walletSequence.mjs";
 import { coreContractKeys } from "./deployment-json-validator.mjs";
 
 const root = new URL("../../", import.meta.url);
@@ -81,6 +82,10 @@ function artifacts() {
       assert.equal(keccak256(bytecode.object), expected.creationBytecodeKeccak256);
       assert.equal(sha256(deployedBytecode.object), "0x" + expected.runtimeTemplateSha256);
     }
+    if (name === "LocalERC721") {
+      assert.equal(bytecode.object, json("frontend/src/contracts/smokeNftArtifact.json").creationBytecode);
+      assert.equal(keccak256(deployedBytecode.object), smokeRuntime);
+    }
     contracts[name] = { abi, bytecode: bytecode.object, runtime: deployedBytecode.object };
   }
   for (const functionName of modules.slice(0, 5).map(name => moduleKeys[name])) {
@@ -136,6 +141,10 @@ async function execute(client, compiled, report) {
   const { owner, seller, feeRecipient, bidderA } = actors;
   const house = "AuctionHouse", escrow = "EscrowVault", distribution = "DistributionVault", nft = "LocalERC721";
   const transactions = [];
+  // Compare calldata, addresses and events only. Anvil keeps its own chain, sender and receipt metadata.
+  const steps = walletSequence({ version: 2, chainId: 84532, sourceCommit: report.head,
+    roles: { deployer: owner, finalOwner: owner, seller, bidderA, bidderB: actors.bidderB, feeRecipient } }, 0,
+    json("frontend/src/contracts/testnetDeploymentArtifacts.json"), json("frontend/src/contracts/smokeNftArtifact.json"));
   let canonical;
   async function resumeRefund(checkpoint) {
     const { hash, actor, target } = JSON.parse(checkpoint);
@@ -169,6 +178,15 @@ async function execute(client, compiled, report) {
     assert.equal(getAddress(receipt.from), from);
     assert.equal(receipt.to ? getAddress(receipt.to) : null, target ?? null);
     assert.equal((await client.getBlock({ blockNumber: receipt.blockNumber })).hash, receipt.blockHash);
+    const step = steps[transactions.length];
+    if (step) {
+      assert.equal(step.intent.account, from);
+      assert.equal(step.intent.data, data);
+      assert.equal(step.intent.to, target ?? null);
+      assert.equal(step.intent.value, value);
+      assert.equal(step.contractAddress, receipt.contractAddress ? getAddress(receipt.contractAddress) : null);
+      assert.deepEqual(receipt.logs.map(({ topics, data }) => ({ topics, data })), step.logs);
+    }
     balances[actor] += payout - value - receipt.gasUsed * receipt.effectiveGasPrice;
     assert.equal(await balance(from), balances[actor], actor + " balance after " + fn);
     transactions.push({ actor, name, fn, hash, block: receipt.blockNumber, blockHash: receipt.blockHash,

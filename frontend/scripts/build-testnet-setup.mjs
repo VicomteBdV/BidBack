@@ -12,6 +12,7 @@ export const sourceFiles = Object.freeze([
   "src/setup/DeploymentSetup.tsx", "src/setup/deploymentSession.ts", "src/setup/deploymentDispatch.ts",
   "src/components/WalletButton.tsx", "src/lib/wagmi.ts", "src/lib/chains.ts", "src/lib/walletProvider.ts",
   "src/lib/walletNetwork.ts", "src/lib/useActiveWalletChain.ts", "src/lib/format.ts", "src/lib/testnetDeploymentPlan.ts",
+  "src/lib/fiveWalletSetup.ts", "src/lib/walletSequence.mjs", "src/lib/walletSequence.d.mts", "src/contracts/smokeNftArtifact.json",
   "src/lib/testnetDeploymentConfirmation.ts", "src/lib/testnetDeploymentRelay.ts",
   "src/contracts/testnetDeploymentArtifacts.json", "src/contracts/paramsControllerAbi.ts"
 ]);
@@ -54,7 +55,8 @@ export function prepareSetupProject(frontendRoot = root, commit) {
     const target = path.join(stage, destination); mkdirSync(path.dirname(target), { recursive: true }); writeFileSync(target, bytes);
     hashes[relative] = createHash("sha256").update(bytes).digest("hex");
   }
-  writeFileSync(path.join(stage, "next.config.ts"), 'import type { NextConfig } from "next";\nconst config: NextConfig = { output: "export", reactStrictMode: true, images: { unoptimized: true } };\nexport default config;\n');
+  const stamp = typeof commit === "string" && /^[a-f0-9]{40}$/.test(commit) ? commit : "";
+  writeFileSync(path.join(stage, "next.config.ts"), 'import type { NextConfig } from "next";\nconst config: NextConfig = { output: "export", env: { BIDBACK_SETUP_SOURCE: "' + stamp + '" }, reactStrictMode: true, images: { unoptimized: true } };\nexport default config;\n');
   // Search setup and its explicitly copied helpers, not parent app files.
   writeFileSync(path.join(stage, "tailwind.config.ts"), 'import type { Config } from "tailwindcss";\nconst config: Config = { content: ["./src/**/*.{js,ts,jsx,tsx,mdx}"], theme: { extend: {} }, plugins: [] };\nexport default config;\n');
   const metadata = { version: 1, mode: "setup-only", chainId: 84532,

@@ -15,7 +15,7 @@ vi.mock("./deploymentDispatch", () => ({ createSetupReadRpc: () => ({ request: m
   quoteExecutionFee: (...args: unknown[]) => mocks.quote(...args), requestDeploymentTransaction: (...args: unknown[]) => mocks.request(...args) }));
 import { DeploymentSetup } from "./DeploymentSetup";
 import { createUnsignedTestnetDeploymentPlan } from "@/lib/testnetDeploymentPlan";
-import { beginAttempt, newJournal, parseSetupConfig, saveJournal, updateAttempt } from "./deploymentSession";
+import { beginAttempt, newJournal, parseJournal, parseSetupConfig, saveJournal, updateAttempt } from "./deploymentSession";
 
 const address = `0x${"ef".repeat(20)}` as Address, hash = `0x${"ab".repeat(32)}` as Hex;
 const config = parseSetupConfig({ version: 1, chainId: 84532, roles: { deployer: address, finalOwner: address, feeRecipient: address } });
@@ -35,7 +35,11 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
-function connect() { mocks.account = { address, isConnected: true, connector: { uid: "chosen" } }; }
+function testConnector() {
+  const raw = { request: vi.fn() };
+  return { uid: "chosen", getProvider: vi.fn(async () => raw) };
+}
+function connect() { mocks.account = { address, isConnected: true, connector: testConnector() }; }
 describe("isolated setup screen", () => {
   it("renders configuration without connecting, reading RPC or requesting transactions automatically", async () => {
     render(<DeploymentSetup />);
@@ -226,5 +230,203 @@ describe("isolated setup screen", () => {
     act(() => { window.history.replaceState(null, "", fragment(`0x${"34".repeat(20)}`)); window.dispatchEvent(new HashChangeEvent("hashchange")); });
     await act(async () => resolve(journal()));
     expect(screen.getByRole("status")).toHaveTextContent(/setup link changed/); expect(screen.queryByRole("button", { name: /Verify checkpoint/ })).not.toBeInTheDocument();
+  });
+});
+
+describe("five-wallet review, authorization and recovery", () => {
+  const sourceCommit = "a".repeat(40), deployer = `0x${"12".repeat(20)}` as Address;
+  const roles = { deployer, finalOwner: deployer, feeRecipient: `0x${"23".repeat(20)}`,
+    seller: `0x${"34".repeat(20)}`, bidderA: `0x${"45".repeat(20)}`, bidderB: `0x${"56".repeat(20)}` };
+  const five = parseSetupConfig({ version: 2, chainId: 84532, sourceCommit, roles });
+  const link = `#setup=${encodeURIComponent(JSON.stringify(five))}`;
+  beforeEach(() => {
+    vi.stubEnv("BIDBACK_SETUP_SOURCE", sourceCommit);
+    window.history.replaceState(null, "", link);
+  });
+  afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); });
+  function checkpoint(count: number) {
+    const attempts = Array.from({ length: count }, (_, index) =>
+      ({ index, phase: "confirmed", hash: `0x${(index + 1).toString(16).padStart(64, "0")}` }));
+    const saved = parseJournal(JSON.stringify({ ...newJournal(five, 37, { number: "0x10", hash }), attempts, revision: 3 * count }));
+    saveJournal(window.localStorage, saved);
+    mocks.account = { address: deployer, isConnected: true, connector: testConnector() };
+    const next = count === 17 ? null : {
+      ...intent(), index: count, nonce: 37 + count, account: deployer,
+      module: count >= 15 ? "LocalERC721" : "NFTVault",
+      kind: count === 16 ? "mint" : count === 15 ? "create" : count === 6 ? "link" : "ownership",
+      to: count === 15 ? null : `0x${"67".repeat(20)}`
+    };
+    const observations = attempts.map(({ hash }) => ({ transaction: { hash, from: deployer }, receipt: { contractAddress: `0x${"89".repeat(20)}` } }));
+    mocks.verify.mockResolvedValue({ journal: saved, result: { status: "verified", next, observations } });
+    return saved;
+  }
+  async function review() {
+    fireEvent.click(await screen.findByRole("checkbox", { name: /five roles/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Verify checkpoint/ }));
+    return screen.findByRole("button", { name: /Review this transaction/ });
+  }
+  it("discloses all five roles and approved source without a connection or RPC", async () => {
+    render(<DeploymentSetup />);
+    for (const value of [...new Set(Object.values(roles)), sourceCommit]) expect(await screen.findByText(value)).toBeVisible();
+    expect(screen.getByRole("progressbar")).toHaveAttribute("max", "17");
+    expect(screen.queryByRole("button", { name: "Connect test wallet" })).toBeNull();
+    expect(mocks.provider).not.toHaveBeenCalled(); expect(mocks.readRpc).not.toHaveBeenCalled();
+  });
+  it("hides wallet controls on an unapproved build while allowing a saved checkpoint export", async () => {
+    checkpoint(6);
+    vi.stubEnv("BIDBACK_SETUP_SOURCE", "c".repeat(40));
+    render(<DeploymentSetup />);
+    await screen.findByText(/source commit does not match/);
+    expect(screen.getByRole("checkbox")).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "Connect test wallet" })).toBeNull();
+    expect(screen.getByRole("button", { name: /Verify checkpoint/ })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Export checkpoint" })).toBeEnabled();
+    expect(mocks.verify).not.toHaveBeenCalled(); expect(mocks.request).not.toHaveBeenCalled();
+  });
+  it.each([6, 9, 15, 16])("requires a fresh independent authorization for each operation at index %i", async index => {
+    const saved = checkpoint(index);
+    const rejected = updateAttempt(beginAttempt(saved), "rejected", null);
+    mocks.request.mockResolvedValueOnce({ journal: rejected, status: "rejected", message: "Rejected in the wallet." });
+    render(<DeploymentSetup />);
+    const request = await review();
+    expect(request).toBeDisabled();
+    const approve = screen.getByRole("checkbox", { name: index < 15 ? /administrative operation/ : /before-P1 check/ });
+    if (index >= 15) {
+      expect(screen.getByText(/Anyone can mint/)).toBeVisible();
+      if (index === 16) {
+        expect(screen.getByRole("heading", { name: /Mint test token #1/ })).toBeVisible();
+        expect(screen.getAllByText(roles.seller)).toHaveLength(2);
+      }
+    }
+    fireEvent.click(approve);
+    expect(request).toBeEnabled();
+    fireEvent.click(request); fireEvent.click(request);
+    await screen.findByText("Rejected in the wallet.");
+    expect(mocks.request).toHaveBeenCalledTimes(1);
+    expect(mocks.request.mock.calls[0][3]).toMatchObject({
+      scope: index < 15 ? "administration" : "test-nft", quote: { maxExecutionFeeWei: 2520000n }
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Verify checkpoint/ }));
+    expect(await screen.findByRole("button", { name: /Review this transaction/ })).toBeDisabled();
+    expect(mocks.request).toHaveBeenCalledTimes(1);
+  });
+  it("stops a raw provider swap even when the connector uid is unchanged", async () => {
+    checkpoint(6);
+    mocks.getAccount.mockImplementation(() => mocks.account);
+    mocks.request.mockImplementationOnce((_journal, _intent, services) => services.resolveWallet());
+    render(<DeploymentSetup />);
+    const request = await review();
+    mocks.account.connector = testConnector();
+    fireEvent.click(screen.getByRole("checkbox", { name: /administrative operation/ }));
+    fireEvent.click(request);
+    await screen.findByText(/reviewed wallet changed/i);
+    expect(mocks.provider).not.toHaveBeenCalled();
+  });
+  it.each([false, true])("distinguishes a failed final read from a timeout after native entry (%s)", async entered => {
+    const saved = checkpoint(16);
+    const raw = await (mocks.account.connector as ReturnType<typeof testConnector>).getProvider();
+    mocks.getAccount.mockImplementation(() => mocks.account);
+    const failure = new Error("RPC timeout");
+    mocks.provider.mockImplementationOnce(async (_config, _connector, _address, guard) => ({
+      async request() {
+        if (entered) guard(raw);
+        throw failure;
+      }
+    }));
+    const caught = vi.fn();
+    mocks.request.mockImplementationOnce(async (_journal, _intent, services) => {
+      const wallet = await services.resolveWallet();
+      saveJournal(window.localStorage, beginAttempt(saved));
+      try { await wallet.request({ method: "eth_sendTransaction", params: [] }); }
+      catch (error) { caught(error); throw error; }
+    });
+    render(<DeploymentSetup />);
+    const request = await review();
+    fireEvent.click(screen.getByRole("checkbox", { name: /before-P1 check/ }));
+    fireEvent.click(request);
+    await waitFor(() => expect(caught).toHaveBeenCalledOnce());
+    if (entered) expect(caught.mock.calls[0][0]).toBe(failure);
+    else expect(caught.mock.calls[0][0]).toMatchObject({ code: 4001 });
+  });
+  it("blocks native dispatch if the link changes during the final provider read", async () => {
+    const saved = checkpoint(16);
+    const raw = await (mocks.account.connector as ReturnType<typeof testConnector>).getProvider();
+    mocks.getAccount.mockImplementation(() => mocks.account);
+    let release!: () => void;
+    mocks.provider.mockImplementationOnce(async (_config, _connector, _address, guard) => ({
+      async request() {
+        await new Promise<void>(resolve => { release = resolve; });
+        guard(raw);
+        return raw.request();
+      }
+    }));
+    const rejected = vi.fn();
+    mocks.request.mockImplementationOnce(async (_journal, _intent, services) => {
+      const wallet = await services.resolveWallet();
+      saveJournal(window.localStorage, beginAttempt(saved));
+      try { await wallet.request({ method: "eth_sendTransaction", params: [] }); }
+      catch (error) { rejected(error); throw error; }
+    });
+    render(<DeploymentSetup />);
+    const request = await review();
+    fireEvent.click(screen.getByRole("checkbox", { name: /before-P1 check/ }));
+    fireEvent.click(request);
+    await waitFor(() => expect(release).toBeTypeOf("function"));
+    act(() => { window.history.replaceState(null, "", fragment()); window.dispatchEvent(new HashChangeEvent("hashchange")); });
+    await act(async () => release());
+    expect(rejected).toHaveBeenCalledWith(expect.objectContaining({ code: 4001 }));
+    expect(raw.request).not.toHaveBeenCalled();
+  });
+  it("exports the exact 15-step private checkpoint for independent review with no NFT request", async () => {
+    const saved = checkpoint(15);
+    const createObjectURL = vi.fn(() => "blob:checkpoint");
+    vi.stubGlobal("URL", { createObjectURL, revokeObjectURL: vi.fn() });
+    const download = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    render(<DeploymentSetup />);
+    const button = await screen.findByRole("button", { name: /Export 15-operation/ });
+    expect(button).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: /Verify checkpoint/ }));
+    await waitFor(() => expect(button).toBeEnabled());
+    fireEvent.click(button);
+    await waitFor(() => expect(download).toHaveBeenCalledTimes(1));
+    expect(download.mock.instances[0]).toHaveProperty("download", "bidback-five-wallet-15.json");
+    const file = createObjectURL.mock.calls[0] as unknown as [Blob];
+    const reader = new FileReader();
+    const raw = await new Promise<string>(resolve => { reader.onload = () => resolve(String(reader.result)); reader.readAsText(file[0]); });
+    expect(JSON.parse(raw)).toEqual(saved);
+    expect(mocks.provider).not.toHaveBeenCalled(); expect(mocks.request).not.toHaveBeenCalled();
+  });
+  it("invalidates pending fee reads on an account change, even if the original account returns", async () => {
+    checkpoint(15);
+    let resolve!: (value: unknown) => void;
+    mocks.quote.mockImplementationOnce(() => new Promise(done => { resolve = done; }));
+    const view = render(<DeploymentSetup />);
+    fireEvent.click(await screen.findByRole("checkbox"));
+    fireEvent.click(screen.getByRole("button", { name: /Verify checkpoint/ }));
+    await waitFor(() => expect(mocks.quote).toHaveBeenCalledTimes(1));
+    mocks.account.address = roles.seller; view.rerender(<DeploymentSetup />);
+    mocks.account.address = deployer; view.rerender(<DeploymentSetup />);
+    await act(async () => resolve({ gas: 1n, maxExecutionFeeWei: 2n }));
+    expect(screen.getByRole("status")).toHaveTextContent(/changed/);
+    expect(screen.queryByRole("button", { name: /Review this transaction/ })).toBeNull();
+    expect(mocks.request).not.toHaveBeenCalled();
+  });
+  it("only reports a complete mint after a fresh read of 17 operations", async () => {
+    checkpoint(17); render(<DeploymentSetup />);
+    expect(screen.queryByText(/All operations are verified/)).toBeNull();
+    fireEvent.click(await screen.findByRole("button", { name: /Verify checkpoint/ }));
+    await screen.findByText(/Test token #1 belongs to the seller/);
+    expect(screen.queryByRole("button", { name: /Review this transaction/ })).toBeNull();
+    expect(mocks.quote).not.toHaveBeenCalled(); expect(mocks.request).not.toHaveBeenCalled();
+  });
+  it("keeps the independently verified core export available when the next NFT fee cannot be estimated", async () => {
+    checkpoint(15);
+    mocks.quote.mockRejectedValueOnce(new Error("RPC unavailable"));
+    render(<DeploymentSetup />);
+    fireEvent.click(await screen.findByRole("button", { name: /Verify checkpoint/ }));
+    await screen.findByText(/test NFT fee estimate is unavailable/);
+    expect(screen.getByRole("button", { name: /Export 15-operation/ })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: /Review this transaction/ })).toBeNull();
+    expect(mocks.request).not.toHaveBeenCalled();
   });
 });

@@ -1,17 +1,22 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type Address, type Hex } from "viem";
 const confirmation = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/testnetDeploymentConfirmation", () => ({ confirmTestnetDeployment: confirmation }));
-import { createUnsignedTestnetDeploymentPlan } from "@/lib/testnetDeploymentPlan";
-import { beginAttempt, confirmedHashes, loadJournal, newJournal, parseSetupConfig, pendingAttempt, saveJournal, updateAttempt, type DeploymentJournal } from "./deploymentSession";
+import { createUnsignedTestnetDeploymentPlan, type UnsignedDeploymentIntent } from "@/lib/testnetDeploymentPlan";
+import { approvalScope, beginAttempt, confirmedHashes, loadJournal, newJournal, parseJournal, parseSetupConfig, pendingAttempt, saveJournal, updateAttempt, type DeploymentJournal } from "./deploymentSession";
 import { checkWalletReads, createSetupReadRpc, initializeDeployment, quoteExecutionFee, requestDeploymentTransaction, verifyDeployment, type DeploymentServices } from "./deploymentDispatch";
 const account = `0x${"12".repeat(20)}` as Address, hash = `0x${"ab".repeat(32)}` as Hex;
-function fixture({ walletNonce = "0x25", rpcNonce = "0x25" }: { walletNonce?: unknown; rpcNonce?: unknown } = {}) {
-  const config = parseSetupConfig({ version: 1, chainId: 84532, roles: { deployer: account, finalOwner: account, feeRecipient: account } });
+const sourceCommit = "a".repeat(40);
+function fixture({ walletNonce = "0x25", rpcNonce = "0x25", five = false }: { walletNonce?: unknown; rpcNonce?: unknown; five?: boolean } = {}) {
+  const config = parseSetupConfig(five ? { version: 2, chainId: 84532, sourceCommit, roles: {
+    deployer: account, finalOwner: account, feeRecipient: `0x${"23".repeat(20)}`, seller: `0x${"34".repeat(20)}`,
+    bidderA: `0x${"45".repeat(20)}`, bidderB: `0x${"56".repeat(20)}`
+  } } : { version: 1, chainId: 84532, roles: { deployer: account, finalOwner: account, feeRecipient: account } });
   const journal = newJournal(config, 37, { number: "0x10", hash });
   const values = new Map<string, string>(), storage = { getItem: vi.fn((key: string) => values.get(key) ?? null), setItem: vi.fn((key: string, value: string) => { values.set(key, value); }) };
   saveJournal(storage, journal);
-  const intent = createUnsignedTestnetDeploymentPlan({ chainId: 84532, roles: config.roles, startingNonce: 37 }).next({ chainId: 84532, account, nonce: 37 })!;
+  const { deployer, finalOwner, feeRecipient } = config.roles;
+  const intent = createUnsignedTestnetDeploymentPlan({ chainId: 84532, roles: { deployer, finalOwner, feeRecipient }, startingNonce: 37 }).next({ chainId: 84532, account, nonce: 37 })!;
   confirmation.mockResolvedValue({ status: "verified", anchor: { number: 16n, hash }, next: intent, observations: [], scope: "trusted-rpc-observation; not-wallet-capability-or-L1-finality" });
   const rpc = { request: vi.fn(async ({ method }: { method: string }): Promise<unknown> => {
     if (method === "eth_getTransactionCount") return rpcNonce;
@@ -19,6 +24,7 @@ function fixture({ walletNonce = "0x25", rpcNonce = "0x25" }: { walletNonce?: un
     if (method === "eth_gasPrice") return "0xa";
     if (method === "eth_maxPriorityFeePerGas") return "0x1";
     if (method === "eth_getBalance") return "0xffffffffff";
+    if (method === "eth_call") return `0x${"1".padStart(64, "0")}`;
     throw Error("Unexpected RPC method");
   }) };
   const wallet = { assertCurrent: vi.fn(async () => {}), request: vi.fn(async ({ method, params }: { method: string; params: readonly unknown[] }): Promise<unknown> => {
@@ -254,6 +260,124 @@ describe("read-only wallet diagnosis", () => {
     const f = fixture();
     f.wallet.request.mockRejectedValueOnce(new Error("private detail"));
     await expect(checkWalletReads(f.journal, f.services)).rejects.toThrow(/^Could not verify the selected wallet or checkpoint/);
+    expect(f.sends()).toHaveLength(0);
+  });
+});
+
+describe("five-wallet direct dispatch", () => {
+  beforeEach(() => vi.stubEnv("BIDBACK_SETUP_SOURCE", sourceCommit));
+  afterEach(() => vi.unstubAllEnvs());
+  const quote = { gas: 120000n, maxFeePerGas: 21n, maxPriorityFeePerGas: 1n, maxExecutionFeeWei: 2520000n };
+  const reviewed = { quote, scope: "core" as const };
+  const target = `0x${"67".repeat(20)}` as Address;
+  function step(index: number) {
+    const nonce = 37 + index, pending = `0x${nonce.toString(16)}`;
+    const f = fixture({ five: true, rpcNonce: pending, walletNonce: pending });
+    const attempts = Array.from({ length: index }, (_, n) =>
+      ({ index: n, phase: "confirmed", hash: `0x${(n + 1).toString(16).padStart(64, "0")}` }));
+    const journal = parseJournal(JSON.stringify({ ...f.journal, revision: 3 * index, attempts }));
+    saveJournal(f.storage, journal);
+    const observations = confirmedHashes(journal).map((hash, n) => ({ transaction: { hash, from: account, nonce: 37 + n } }));
+    const intent: UnsignedDeploymentIntent = index === 0 ? f.intent : {
+      ...f.intent, index, nonce, kind: index === 16 ? "mint" : index === 15 ? "create" : "link",
+      module: index >= 15 ? "LocalERC721" : "NFTVault", to: index === 15 ? null : target,
+      stepId: `step-${index}`
+    };
+    confirmation.mockResolvedValue({ status: "verified", next: intent, observations });
+    return { ...f, journal, intent, observations };
+  }
+
+  it("initializes once without an anchor and rechecks the full anchored history even when empty", async () => {
+    const f = fixture({ five: true });
+    f.values.clear();
+    const initialized = await initializeDeployment(f.config, f.services);
+    expect(initialized).toEqual(f.journal);
+    expect(confirmation.mock.calls[0][4]).toEqual({ config: f.config, anchor: undefined });
+    await verifyDeployment(initialized, f.services);
+    expect(confirmation.mock.calls[1][4]).toEqual({ config: f.config, anchor: initialized.anchor });
+    expect(f.sends()).toHaveLength(0);
+  });
+  it("refuses a mismatch between the approved commit and the setup build or wallet nonce", async () => {
+    const f = fixture({ five: true, walletNonce: "0x26" });
+    f.values.clear();
+    await expect(initializeDeployment(f.config, f.services)).rejects.toThrow(/pending nonce/);
+    const g = fixture({ five: true });
+    vi.stubEnv("BIDBACK_SETUP_SOURCE", "0".repeat(40));
+    await expect(requestDeploymentTransaction(g.journal, g.intent, g.services, reviewed)).rejects.toThrow(/verified/);
+    expect(confirmation).not.toHaveBeenCalled();
+    expect(g.sends()).toHaveLength(0);
+  });
+  it.each([0, 6, 15, 16])("binds the approval scope and sends exactly one reviewed operation at index %i", async index => {
+    const f = step(index);
+    await expect(requestDeploymentTransaction(f.journal, f.intent, f.services)).rejects.toThrow(/Review/);
+    await expect(requestDeploymentTransaction(f.journal, f.intent, f.services,
+      { quote, scope: index === 0 ? "test-nft" : "core" })).rejects.toThrow(/Review/);
+    expect(f.services.resolveWallet).not.toHaveBeenCalled();
+    const review = { quote, scope: approvalScope(index) };
+    const submission = await requestDeploymentTransaction(f.journal, f.intent, f.services, review);
+    expect(submission.status).toBe("submitted");
+    expect(f.sends()).toHaveLength(1);
+    expect(confirmation.mock.calls[0][3]).toEqual(confirmedHashes(f.journal));
+    expect(confirmation.mock.calls[0][4]).toEqual({ config: f.config, anchor: f.journal.anchor });
+    const tx = f.sends()[0][0].params[0];
+    expect(tx).toMatchObject({ value: "0x0", chainId: "0x14a34", type: "0x2", data: f.intent.data,
+      nonce: `0x${(37 + index).toString(16)}`, from: account });
+    if (f.intent.to) expect(tx).toHaveProperty("to", target);
+    else expect(tx).not.toHaveProperty("to");
+    await expect(requestDeploymentTransaction(submission.journal, f.intent, f.services, review)).rejects.toThrow(/existing attempt/);
+    expect(f.sends()).toHaveLength(1);
+  });
+  it.each(["eth_gasPrice", "eth_estimateGas", "eth_maxPriorityFeePerGas", "eth_getBalance"])("stops on rising costs or low reserve (%s)", async change => {
+    const f = step(0), original = f.rpc.request.getMockImplementation()!;
+    const changed: Record<string, string> = { eth_gasPrice: "0xb", eth_estimateGas: "0x186a1", eth_maxPriorityFeePerGas: "0x2", eth_getBalance: "0x300000" };
+    f.rpc.request.mockImplementation(async request => request.method === change ? changed[change] : original(request));
+    f.storage.setItem.mockClear();
+    await expect(requestDeploymentTransaction(f.journal, f.intent, f.services, reviewed)).rejects.toThrow(/increased|twice/);
+    expect(f.storage.setItem).not.toHaveBeenCalled();
+    expect(f.sends()).toHaveLength(0);
+  });
+  it("rejects a relay even with the recorded hash and recovers a confirmed direct mint without a wallet", async () => {
+    const f = step(16);
+    const pending = updateAttempt(beginAttempt(f.journal), "submitted", hash);
+    saveJournal(f.storage, pending);
+    for (const from of [target, account]) {
+      confirmation.mockResolvedValueOnce({ status: "verified", next: null, observations: [...f.observations,
+        { transaction: { hash, from, nonce: 53 } }] });
+      const result = verifyDeployment(pending, f.services);
+      if (from === target) {
+        await expect(result).rejects.toThrow(/blocked/);
+        expect(loadJournal(f.storage, f.config)).toEqual(pending);
+      } else expect(confirmedHashes((await result).journal)).toHaveLength(17);
+    }
+    expect(f.services.resolveWallet).not.toHaveBeenCalled();
+  });
+  it("blocks duplicate hashes and never suggests a previous transaction as recovery", async () => {
+    const f = step(16), original = f.wallet.request.getMockImplementation()!;
+    f.wallet.request.mockImplementation(async r => r.method === "eth_sendTransaction" ? confirmedHashes(f.journal)[0] : original(r));
+    const review = { quote, scope: approvalScope(16) };
+    const result = await requestDeploymentTransaction(f.journal, f.intent, f.services, review);
+    expect(result.status).toBe("unknown");
+    expect(result.hash).toBeUndefined();
+    expect(pendingAttempt(result.journal)?.hash).toBeNull();
+    await expect(requestDeploymentTransaction(result.journal, f.intent, f.services, review)).rejects.toThrow(/existing attempt/);
+    expect(f.sends()).toHaveLength(1);
+  });
+  it.each(["second token", "rpc error", "malformed"])("stops a permissionless mint race after estimating fees (%s)", async mode => {
+    const f = step(16), original = f.rpc.request.getMockImplementation()!;
+    f.rpc.request.mockImplementation(async request => {
+      if (request.method !== "eth_call") return original(request);
+      if (mode === "rpc error") throw new Error("Untrusted RPC detail");
+      return mode === "malformed" ? "0x1" : `0x${"2".padStart(64, "0")}`;
+    });
+    f.storage.setItem.mockClear();
+    await expect(requestDeploymentTransaction(f.journal, f.intent, f.services,
+      { quote, scope: approvalScope(16) })).rejects.toThrow(/pending mint could not confirm token #1/);
+    const methods = f.rpc.request.mock.calls.map(([r]) => r.method);
+    expect(methods.indexOf("eth_call")).toBeGreaterThan(methods.indexOf("eth_estimateGas"));
+    expect(f.rpc.request).toHaveBeenCalledWith({ method: "eth_call", params: [
+      { from: account, to: target, data: f.intent.data, value: "0x0" }, "pending"
+    ] });
+    expect(f.storage.setItem).not.toHaveBeenCalled();
     expect(f.sends()).toHaveLength(0);
   });
 });
