@@ -9,7 +9,7 @@ button, input, select { font: inherit; }
 button, .setup-file { min-height: 44px; cursor: pointer; border: 1px solid #385065; background: #112333; border-radius: 9px; color: #f2f7fc; padding: 11px 16px; font-weight: 650; }
 button:hover:not(:disabled), .setup-file:hover { border-color: #63e0d2; background: #193446; }
 button:disabled { opacity: .45; cursor: not-allowed; }
-button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible { outline: 3px solid #70ead8; outline-offset: 4px; }
+button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible { outline: 3px solid #70ead8; outline-offset: 4px; }
 a { color: #81e6d9; }
 .setup-shell { width: min(100% - 48px, 920px); margin: auto; padding: 36px 0 40px; }
 .setup-heading { display: flex; justify-content: space-between; align-items: center; gap: 20px; }
@@ -28,7 +28,7 @@ p { line-height: 1.7; color: #b4c3d2; font-size: 14px; }
 .setup-notice-error { border-color: #806445; border-left-color: #edb97d; background: #332b20; color: #f5dfbf; }
 .setup-card { border: 1px solid #263c4e; border-radius: 15px; background: #0e1b29e8; padding: 28px; margin-top: 20px; }
 .setup-roles { margin: 23px 0; }
-.setup-roles > div { padding: 14px 0; border-bottom: 1px solid #273b4b; }
+.setup-roles > div { display: grid; grid-template-columns: minmax(165px, 30%) 1fr; gap: 12px; align-items: baseline; padding: 12px 0; border-bottom: 1px solid #273b4b; }
 dt { font-size: 12px; color: #98aabd; }
 dd { margin: 5px 0 0; font-size: 13px; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .setup-roles dd, .setup-hash { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
@@ -36,15 +36,31 @@ dd { margin: 5px 0 0; font-size: 13px; overflow-wrap: anywhere; font-variant-num
 .setup-check input { margin-top: 3px; min-width: 18px; height: 18px; accent-color: #77dfcc; }
 .setup-wallet { margin-top: 24px; border-top: 1px solid #2b4254; padding-top: 20px; }
 .setup-progress-title { display: flex; align-items: center; justify-content: space-between; gap: 20px; }
-.setup-progress-title strong { font-size: 25px; color: #9ae8d9; }
+.setup-progress-title strong { white-space: nowrap; font-size: 25px; color: #9ae8d9; }
 .setup-progress-title strong span { color: #7890a1; font-size: 16px; font-weight: 400; }
 progress { appearance: none; width: 100%; height: 6px; border: 0; border-radius: 10px; overflow: hidden; margin: 8px 0 12px; background: #263c4d; }
 progress::-webkit-progress-bar { background: #263c4d; } progress::-webkit-progress-value { background: #80decb; } progress::-moz-progress-bar { background: #80decb; }
 .setup-actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 20px; }
+.setup-stages { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 0 0 24px; padding: 0; list-style: none; }
+.setup-stages li { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; padding: 10px 12px; border: 1px solid #31485b; color: #b7c8db; border-radius: 8px; font-size: 13px; }
+.setup-stages li[aria-current] { border-color: #69c4b8; color: #9ce4d9; background: #143139; font-weight: 650; }
+.setup-stages strong { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .setup-primary { background: #94e6d2; color: #07201c; border-color: #94e6d2; margin-top: 16px; }
 .setup-primary:hover:not(:disabled) { background: #b0f2e0; color: #07201c; }
 .setup-operation, .setup-pending { padding: 20px; background: #102936; border: 1px solid #385966; border-radius: 10px; margin-top: 22px; }
 .setup-operation dl > div { padding: 8px 0; }
+.setup-operation h3 { overflow-wrap: anywhere; }
+.setup-operation dl > div, .setup-roles > div { min-width: 0; }
+.setup-boundary, .setup-warning { margin-top: 20px; padding: 16px; background: #302b20; color: #ffda9d; border-left: 3px solid #edb97d; border-radius: 6px; }
+.setup-boundary h3 { margin-top: 0; }
+.setup-boundary p, .setup-warning p { color: #e4d6c3; }
+.setup-boundary button { margin-top: 14px; }
+.setup-fees { margin: 8px 0 14px; font-size: 14px; }
+.setup-fees summary { cursor: pointer; color: #9be4d9; padding: 10px 0; }
+.setup-card > .setup-small { margin-top: 18px; }
+.setup-wallet, .setup-pending, .setup-operation, .setup-boundary { overflow-wrap: anywhere; }
+.setup-wallet select, .setup-shell button { max-width: 100%; }
+.setup-card > .setup-notice { margin-top: 18px; }
 .setup-pending { background: #302b20; border-color: #6c5739; }
 .setup-pending label { display: block; font-size: 12px; margin-top: 16px; }
 .setup-pending input { width: 100%; min-width: 0; background: #0a1721; border: 1px solid #526675; color: white; padding: 12px; border-radius: 7px; margin: 8px 0 13px; }
@@ -59,4 +75,9 @@ progress::-webkit-progress-bar { background: #263c4d; } progress::-webkit-progre
 .setup-spinner { display: inline-block; width: 12px; height: 12px; border: 2px solid #5e8a8b; border-top-color: #d5eee9; border-radius: 50%; margin-right: 10px; animation: rotate 1s linear infinite; }
 @keyframes rotate { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .setup-spinner { animation: none; } }
+@media (max-width: 720px) {
+  .setup-roles > div { display: block; }
+  .setup-stages { grid-template-columns: 1fr; }
+  .setup-progress-title { flex-wrap: wrap; gap: 0 12px; }
+}
 @media (max-width: 550px) { .setup-shell { width: calc(100% - 28px); padding-top: 24px; } .setup-heading { align-items: flex-start; gap: 12px; } .setup-badge { font-size: 8px; padding: 8px; letter-spacing: .08em; } .setup-intro { margin-top: 46px; } .setup-card { padding: 20px 17px; } .setup-actions { flex-direction: column; } .setup-actions > button, .setup-actions > label, .setup-primary { width: 100%; text-align: center; justify-content: center; } .setup-operation, .setup-pending { padding: 16px; } }

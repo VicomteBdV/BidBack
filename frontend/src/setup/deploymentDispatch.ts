@@ -1,7 +1,8 @@
 import { type Hex } from "viem";
+import { confirmFiveWalletSetup } from "@/lib/fiveWalletSetup";
 import { confirmTestnetDeployment, type DeploymentReadClient, type DeploymentConfirmationResult } from "@/lib/testnetDeploymentConfirmation";
 import { type UnsignedDeploymentIntent } from "@/lib/testnetDeploymentPlan";
-import { assertCurrentJournal, beginAttempt, confirmedHashes, loadJournal, lockKey, newJournal, pendingAttempt, saveJournal,
+import { approvalScope, assertCurrentJournal, beginAttempt, confirmedHashes, loadJournal, lockKey, newJournal, operationCount, pendingAttempt, saveJournal,
   updateAttempt, validHash, parseJournal, parseSetupConfig, type DeploymentJournal, type JournalLock, type JournalStorage, type SetupConfig } from "./deploymentSession";
 
 export type SetupRpc = { request: (request: { method: string; params: readonly unknown[] }) => Promise<unknown> };
@@ -9,6 +10,7 @@ export type SelectedSetupWallet = SetupRpc & { assertCurrent: () => Promise<void
 export type DeploymentServices = { rpc: SetupRpc; storage: JournalStorage; lock: JournalLock; resolveWallet: () => Promise<SelectedSetupWallet> };
 export type DispatchResult = { status: "submitted" | "rejected" | "unknown"; journal: DeploymentJournal; hash?: Hex; message: string };
 export type ExecutionQuote = Readonly<{ gas: bigint; maxFeePerGas: bigint; maxPriorityFeePerGas: bigint; maxExecutionFeeWei: bigint }>;
+type TransactionReview = Readonly<{ quote: ExecutionQuote; scope: ReturnType<typeof approvalScope> }>;
 export function createSetupReadRpc(): SetupRpc {
   const allowed = new Set(["eth_chainId", "eth_getBlockByNumber", "eth_getTransactionByHash", "eth_getTransactionReceipt", "eth_getCode", "eth_call", "eth_getTransactionCount", "eth_estimateGas", "eth_gasPrice", "eth_maxPriorityFeePerGas", "eth_getBalance"]);
   let id = 0;
@@ -66,17 +68,35 @@ export async function initializeDeployment(providedConfig: SetupConfig, services
     const existing = loadJournal(services.storage, config); if (existing) return existing;
     const wallet = await services.resolveWallet(); await identity(wallet, config);
     const nonce = await readQuantity(services.rpc, "Base RPC", "eth_getTransactionCount", [config.roles.deployer, "pending"]);
-    if (nonce > BigInt(Number.MAX_SAFE_INTEGER - 15)) throw new Error("The account nonce is unsupported.");
-    const result = await confirmTestnetDeployment(services.rpc as DeploymentReadClient,
+    if (nonce > BigInt(Number.MAX_SAFE_INTEGER - operationCount(config))) throw new Error("The account nonce is unsupported.");
+    if (config.version === 2 && await readQuantity(wallet, "Wallet", "eth_getTransactionCount", [config.roles.deployer, "pending"]) !== nonce)
+      throw new Error("The wallet and Base Sepolia disagree on the pending nonce. Resolve pending transactions first.");
+    const result = config.version === 2 ? await confirmFiveWalletSetup(services.rpc, config, Number(nonce), []) :
+      await confirmTestnetDeployment(services.rpc as DeploymentReadClient,
       { chainId: config.chainId, roles: config.roles, startingNonce: Number(nonce) },
       { chainId: config.chainId, account: config.roles.deployer, nonce: Number(nonce) }, []);
     if (result.status !== "verified") throw new Error(`Initialization is blocked (${result.reason}). Nothing was sent.`);
     await identity(wallet, config);
     const journal = newJournal(config, Number(nonce), { number: hex(result.anchor.number), hash: result.anchor.hash });
+    if (loadJournal(services.storage, config)) throw new Error("A checkpoint appeared during initialization. Reload it before continuing.");
     saveJournal(services.storage, journal); return journal;
   });
 }
 async function verification(journal: DeploymentJournal, rpc: SetupRpc, hashes = confirmedHashes(journal)): Promise<DeploymentConfirmationResult> {
+  if (journal.config.version === 2) {
+    const { config, startingNonce, anchor } = journal;
+    const result = await confirmFiveWalletSetup(rpc, journal.config, startingNonce, hashes, anchor);
+    if (result.status === "verified") {
+      const { observations, next } = result;
+      const sender = config.roles.deployer.toLowerCase();
+      if (observations.length !== hashes.length || observations.some(({ transaction }, index) =>
+        transaction.from.toLowerCase() !== sender || transaction.nonce !== startingNonce + index ||
+        transaction.hash.toLowerCase() !== hashes[index].toLowerCase()) ||
+        (next ? next.index !== hashes.length || next.account.toLowerCase() !== sender || next.nonce !== startingNonce + hashes.length
+          : hashes.length !== operationCount(config))) return { status: "blocked", reason: "transaction" };
+    }
+    return result;
+  }
   // Only direct transactions consume a deployer nonce. Reconcile this independent
   // reading with the proven direct prefix, the canonical anchor and a fresh pending read.
   const nonce = hashes.length <= 6 ? journal.startingNonce + hashes.length :
@@ -97,7 +117,7 @@ export async function verifyDeployment(providedJournal: DeploymentJournal, servi
     if (attempt && !validHash(candidate)) throw new Error("This attempt has an unknown result. Recover its transaction hash before continuing. Do not send it again.");
     const hashes = attempt ? [...confirmedHashes(journal), candidate as Hex] : confirmedHashes(journal);
     const result = await verification(journal, services.rpc, hashes);
-    if (result.status !== "verified") throw new Error(`Verification is blocked (${result.reason}). Wait or recover the exact transaction; verification never resends it.`);
+    if (result.status !== "verified") throw new Error(`Verification is blocked (${result.reason}). Wait or recover the exact transaction. Verification never resends it.`);
     const last = result.observations.at(-1);
     if (attempt && last && last.transaction.from.toLowerCase() !== journal.config.roles.deployer.toLowerCase() &&
         (!attempt.hash || candidate?.toLowerCase() !== attempt.hash.toLowerCase())) {
@@ -132,10 +152,26 @@ async function preflight(journal: DeploymentJournal, intent: UnsignedDeploymentI
   const wallet = await services.resolveWallet(); await identity(wallet, journal.config);
   const transaction = transactionFields(intent), quote = await quoteExecutionFee(intent, services.rpc);
   const balance = await readQuantity(services.rpc, "Base RPC", "eth_getBalance", [intent.account, "pending"]);
+  if (journal.version === 2 && balance < 2n * quote.maxExecutionFeeWei)
+    throw new ReadFailure("The test account needs at least twice the execution estimate. Also check Base data fees. No transaction was requested.");
   if (balance < quote.maxExecutionFeeWei) throw new ReadFailure("The test account does not cover the estimated execution gas. No transaction was requested.");
   await identity(wallet, journal.config);
   if (await readQuantity(services.rpc, "Base RPC", "eth_getTransactionCount", [intent.account, "pending"]) !== BigInt(intent.nonce) ||
-    await readQuantity(wallet, "Wallet", "eth_getTransactionCount", [intent.account, "pending"]) !== BigInt(intent.nonce)) throw new ReadFailure("The pending nonce changed. Reload and verify this checkpoint; nothing was sent.");
+    await readQuantity(wallet, "Wallet", "eth_getTransactionCount", [intent.account, "pending"]) !== BigInt(intent.nonce)) throw new ReadFailure("The pending nonce changed. Reload and verify this checkpoint. Nothing was sent.");
+  if (journal.version === 2 && intent.index === 16) {
+    // Permissionless minting can race the earlier block and gas estimate. This
+    // last pending simulation cannot reserve token #1 during wallet approval.
+    const stopped = new ReadFailure("The pending mint could not confirm token #1. Stop and keep this checkpoint. No transaction was requested.");
+    if (intent.module !== "LocalERC721" || intent.kind !== "mint" || !intent.to) throw stopped;
+    let result: unknown;
+    try {
+      result = await services.rpc.request({ method: "eth_call", params: [
+        { from: intent.account, to: intent.to, data: intent.data, value: "0x0" }, "pending"
+      ] });
+    } catch { throw stopped; }
+    if (result !== `0x${"1".padStart(64, "0")}`) throw stopped;
+  }
+  await wallet.assertCurrent();
   topLevel(); assertCurrentJournal(services.storage, journal);
   return { wallet, transaction, quote };
 }
@@ -159,8 +195,14 @@ export async function checkWalletReads(provided: DeploymentJournal, services: De
 }
 
 /** One explicit UI action, one possible type-2 transaction request, with a write-ahead checkpoint. */
-export async function requestDeploymentTransaction(providedJournal: DeploymentJournal, providedDisplayed: UnsignedDeploymentIntent, services: DeploymentServices): Promise<DispatchResult> {
+export async function requestDeploymentTransaction(providedJournal: DeploymentJournal, providedDisplayed: UnsignedDeploymentIntent,
+  services: DeploymentServices, review?: TransactionReview): Promise<DispatchResult> {
   const journal = parseJournal(JSON.stringify(providedJournal)), displayed = Object.freeze({ ...providedDisplayed });
+  const ceiling = review && Object.freeze({ ...review.quote });
+  if ((journal.version === 2 || review) && (review?.scope !== approvalScope(displayed.index) || !ceiling ||
+    typeof ceiling.gas !== "bigint" || typeof ceiling.maxFeePerGas !== "bigint" || typeof ceiling.maxPriorityFeePerGas !== "bigint" ||
+    ceiling.maxExecutionFeeWei !== ceiling.gas * ceiling.maxFeePerGas))
+    throw new Error("Review the current operation and its fees before continuing.");
   topLevel();
   return services.lock(lockKey(journal.config), async () => {
     assertCurrentJournal(services.storage, journal);
@@ -168,26 +210,35 @@ export async function requestDeploymentTransaction(providedJournal: DeploymentJo
     const result = await verification(journal, services.rpc);
     if (result.status !== "verified" || !result.next || !sameIntent(result.next, displayed)) throw new Error("The displayed operation could not be verified again. Nothing was sent.");
     const { wallet, transaction, quote } = await preflight(journal, result.next, services);
+    if (ceiling && (quote.gas > ceiling.gas || quote.maxFeePerGas > ceiling.maxFeePerGas ||
+      quote.maxPriorityFeePerGas > ceiling.maxPriorityFeePerGas || quote.maxExecutionFeeWei > ceiling.maxExecutionFeeWei))
+      throw new Error("The gas or fee estimate increased. Verify again and review the new estimate. Nothing was sent.");
     const written = beginAttempt(journal); saveJournal(services.storage, written);
     let returnedHash: Hex | undefined;
     try {
       const hash = await wallet.request({ method: "eth_sendTransaction", params: [{ ...transaction, gas: hex(quote.gas), maxFeePerGas: hex(quote.maxFeePerGas), maxPriorityFeePerGas: hex(quote.maxPriorityFeePerGas) }] });
       if (!validHash(hash)) throw new Error("Missing transaction hash");
       returnedHash = hash;
+      assertCurrentJournal(services.storage, written);
       const submitted = updateAttempt(written, "submitted", hash); saveJournal(services.storage, submitted);
       return { status: "submitted", journal: submitted, hash, message: "Submitted. Verify the transaction before the next operation." };
     } catch (error) {
       // The hash must remain visible even if storage fails after an actual broadcast.
       const rejected = !returnedHash && !!error && typeof error === "object" && (error as { code?: unknown }).code === 4001;
-      const next = updateAttempt(written, rejected ? "rejected" : "unknown", returnedHash ?? null);
+      const duplicate = returnedHash && confirmedHashes(written).some(hash => hash.toLowerCase() === returnedHash!.toLowerCase());
+      const next = updateAttempt(written, rejected ? "rejected" : "unknown", duplicate ? null : returnedHash ?? null);
       let retained = next;
-      try { saveJournal(services.storage, next); } catch {
+      try { assertCurrentJournal(services.storage, written); saveJournal(services.storage, next); } catch {
         // Recover the actual durable authority; never expose a newer in-memory revision as stored.
-        try { retained = loadJournal(services.storage, journal.config) ?? written; } catch { retained = written; }
+        try {
+          const current = loadJournal(services.storage, journal.config);
+          retained = current && pendingAttempt(current) ? current : written;
+        } catch { retained = written; }
       }
-      return { status: rejected ? "rejected" : "unknown", journal: retained, ...(returnedHash ? { hash: returnedHash } : {}), message: rejected
+      const recordedRejection = rejected && retained.attempts.at(-1)?.phase === "rejected";
+      return { status: recordedRejection ? "rejected" : "unknown", journal: retained, ...(returnedHash && !duplicate ? { hash: returnedHash } : {}), message: recordedRejection
         ? "Rejected in the wallet. The rejection is recorded. Verify again before a new request."
-        : "The result is uncertain. Keep this checkpoint and any displayed hash. Do not request this operation again; recover and verify it first." };
+        : "The result is uncertain. Keep this checkpoint and any displayed hash. Do not request this operation again. Recover and verify it first." };
     }
   });
 }

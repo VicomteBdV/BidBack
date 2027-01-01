@@ -8,7 +8,7 @@ export type DeploymentModule = typeof modules[number];
 export type DeploymentRoles = Readonly<{ deployer: Address; finalOwner: Address; feeRecipient: Address }>;
 export type DeploymentContext = Readonly<{ chainId: number; account: Address; nonce: number }>;
 export type UnsignedDeploymentIntent = Readonly<{
-  stepId: string; index: number; module: DeploymentModule; kind: "create" | "link" | "ownership";
+  stepId: string; index: number; module: DeploymentModule | "LocalERC721"; kind: "create" | "link" | "ownership" | "mint";
   chainId: 84532; account: Address; nonce: number; to: Address | null; data: Hex; value: 0n;
 }>;
 export type DeploymentObservation = Readonly<{
@@ -90,7 +90,7 @@ export function createUnsignedTestnetDeploymentPlan(
   const startingNonce = config.startingNonce;
   const bytecodes = verifiedBytecodes(artifacts);
 
-  function intent(index: number, created: Partial<Record<DeploymentModule, Address>>, nonce: number): UnsignedDeploymentIntent {
+  function intent(index: number, created: Partial<Record<DeploymentModule, Address>>, nonce: number): UnsignedDeploymentIntent & { module: DeploymentModule } {
     let module: DeploymentModule, kind: UnsignedDeploymentIntent["kind"], to: Address | null, data: Hex;
     if (index < 6) {
       module = modules[index]; kind = "create"; to = null;

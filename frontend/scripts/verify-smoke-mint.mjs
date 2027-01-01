@@ -1,28 +1,29 @@
 #!/usr/bin/env node
 
 import { pathToFileURL } from "node:url";
-import { encodeAbiParameters, getContractAddress, keccak256, padHex, parseAbi, toEventSelector, toHex } from "viem";
+import { readFileSync } from "node:fs";
+import { smokeInput, smokeRuntime } from "../src/lib/walletSequence.mjs";
+import { getContractAddress, keccak256, padHex, parseAbi, toEventSelector, toHex } from "viem";
 import { calldata } from "./collect-base-sepolia-evidence.mjs";
 import {
   ZERO_ADDRESS, exactKeys, loadSession, publicBlock, readOnlyClient, validateSession, verifyFreshDeployment
 } from "./verify-base-sepolia-lifecycle.mjs";
 
-const abi = parseAbi(["function ownerOf(uint256) view returns (address)", "function getApproved(uint256) view returns (address)",
+const abi = parseAbi(["function nextTokenId() view returns (uint256)", "function ownerOf(uint256) view returns (address)", "function getApproved(uint256) view returns (address)",
   "function isApprovedForAll(address,address) view returns (bool)"]);
-const constructorArgs = encodeAbiParameters([{ type: "string" }, { type: "string" }],
-  ["BidBack Base Sepolia Smoke NFT - No Value", "BB-SMOKE"]).slice(2);
+const creationInput = smokeInput(JSON.parse(readFileSync(new URL("../src/contracts/smokeNftArtifact.json", import.meta.url), "utf8")));
 const lower = (value) => value.toLowerCase();
 const hash = (value) => typeof value === "string" && /^0x(?!0{64}$)[a-f0-9]{64}$/i.test(value);
 const hex = (value) => typeof value === "string" && /^0x(?:[a-f0-9]{2})+$/i.test(value);
 function check(condition) { if (!condition) throw new Error("Smoke NFT preparation mismatch."); }
 
 // Supplement the twelve-hash collector. A mined CREATE does not prove that the separate mint succeeded.
-export async function verifySmokeMint(client, { session, manifest, provenance }, creationHash, mintHash) {
+export async function verifySmokeMint(client, { session, manifest, provenance }, creationHash, mintHash, atBlock) {
   const { schemaVersion, runId, sourceCommit, profile, chainId, auctionId, roles, nft } = validateSession(session);
   check(schemaVersion === 2 && nft.tokenId === "1" && /^[a-f0-9]{64}$/.test(provenance.checksum));
   check(hash(creationHash) && hash(mintHash) && lower(creationHash) !== lower(mintHash));
   check(![...Object.values(roles), ...Object.values(manifest.contracts)].map(lower).includes(lower(nft.address)));
-  const fresh = await verifyFreshDeployment(client, manifest, roles);
+  const fresh = await verifyFreshDeployment(client, manifest, roles, atBlock);
   check(fresh.nextAuctionId === auctionId);
 
   async function confirmed(txHash, create) {
@@ -43,7 +44,7 @@ export async function verifySmokeMint(client, { session, manifest, provenance },
     if (create) {
       check(tx.to === null && receipt.to === null && lower(receipt.contractAddress) === lower(nft.address) &&
         getContractAddress({ from: roles.owner, nonce: BigInt(tx.nonce) }) === nft.address &&
-        tx.input.length > constructorArgs.length + 2 && lower(tx.input).endsWith(constructorArgs) && receipt.logs.length === 0);
+        lower(tx.input) === creationInput && receipt.logs.length === 0);
     } else {
       check(receipt.contractAddress === null && [tx.to, receipt.to].every((to) => lower(to) === lower(nft.address)) &&
         lower(tx.input) === calldata("mint(address)", ["address"], [roles.seller]));
@@ -64,10 +65,12 @@ export async function verifySmokeMint(client, { session, manifest, provenance },
   check(creation.nonce < mint.nonce && (BigInt(creation.block.number) < BigInt(mint.block.number) ||
     (creation.block.number === mint.block.number && creation.block.hash === mint.block.hash && creation.transactionIndex < mint.transactionIndex)));
   const code = await client.getBytecode({ address: nft.address, blockNumber: BigInt(creation.block.number) });
-  check(hex(code));
+  check(hex(code) && keccak256(code) === smokeRuntime);
+  check(await client.readContract({ address: nft.address, abi, functionName: "nextTokenId", blockNumber: BigInt(creation.block.number) }) === 1n);
   for (const block of [mint.block, fresh.block]) {
     const request = { address: nft.address, blockNumber: BigInt(block.number), abi, args: [1n] };
     check(await client.getBytecode({ address: nft.address, blockNumber: request.blockNumber }) === code);
+    check(await client.readContract({ address: nft.address, abi, functionName: "nextTokenId", blockNumber: request.blockNumber }) === 2n);
     check(lower(await client.readContract({ ...request, functionName: "ownerOf" })) === lower(roles.seller));
     check(await client.readContract({ ...request, functionName: "getApproved" }) === ZERO_ADDRESS);
     check(await client.readContract({ ...request, functionName: "isApprovedForAll",
@@ -90,7 +93,8 @@ async function main(argv) {
     args[argv[i]] = argv[i + 1];
   }
   exactKeys(args, ["--rpc-url", "--session", "--creation-hash", "--mint-hash"]);
-  const result = await verifySmokeMint(readOnlyClient(args["--rpc-url"]), await loadSession(args["--session"]),
+  const client = readOnlyClient(args["--rpc-url"]);
+  const result = await verifySmokeMint(client, await loadSession(args["--session"], client),
     args["--creation-hash"], args["--mint-hash"]);
   console.log(JSON.stringify(result, null, 2));
 }

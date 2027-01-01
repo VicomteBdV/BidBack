@@ -540,7 +540,9 @@ export function validateSession(session) {
   }
   requireEvidence(typeof session.runId === "string" && /^[a-z0-9][a-z0-9-]{0,79}$/.test(session.runId), "Invalid run ID.");
   requireEvidence(typeof session.sourceCommit === "string" && /^[a-f0-9]{40}$/.test(session.sourceCommit), "Invalid source commit.");
-  requireEvidence(session.manifest === MANIFEST_PATH, "Session must use the canonical Base Sepolia manifest path.");
+  const wallet = modern && typeof session.manifest === "string" && /^wallet-[a-f0-9]{64}\.json$/.test(session.manifest);
+  requireEvidence(session.manifest === MANIFEST_PATH || wallet, "Unsupported session manifest.");
+  if (wallet) requireEvidence(session.auctionId === "1" && session.nft?.tokenId === "1", "Expected a fresh five-wallet session.");
   exactKeys(session.roles, ["owner", "seller", "feeRecipient", "bidderA", "bidderB"]);
   // Validate before calling the legacy helper, whose detailed errors echo input.
   requireEvidence(Object.values(session.roles).every((value) => isAddress(value) && value !== ZERO_ADDRESS), "Invalid role address.");
@@ -570,9 +572,13 @@ export function manifestProvenance(bytes) {
     checksumAlgorithm: "sha256", checksum: createHash("sha256").update(bytes).digest("hex") } };
 }
 
-export async function loadSession(filename) {
+export async function loadSession(filename, client) {
   const session = validateSession(JSON.parse(await readFile(filename, "utf8")));
   assertSessionSource(session);
+  if (session.manifest !== MANIFEST_PATH) {
+    const { importWalletSession } = await import("./wallet-manifest.mjs");
+    return importWalletSession(client, session, filename);
+  }
   return { session, ...await loadCanonicalManifest() };
 }
 
@@ -621,7 +627,7 @@ export async function verifyPhase(client, manifest, context, blockNumber) {
 }
 
 // Separate from the eleven session phases. No NFT or existing auction is needed.
-export async function verifyFreshDeployment(client, manifest, inputRoles) {
+export async function verifyFreshDeployment(client, manifest, inputRoles, atBlock) {
   assertValidDeploymentJson(manifest, BASE_SEPOLIA_CHAIN_ID);
   const roles = validateDistinctRoleAddresses(inputRoles);
   const contracts = coreContractKeys.map((key) => manifest.contracts[key].toLowerCase());
@@ -635,7 +641,7 @@ export async function verifyFreshDeployment(client, manifest, inputRoles) {
 
   // getAuctionParams(1) returns a default tuple before creation. Only its width is checked.
   const profile = AMOUNT_RANK_PROFILE;
-  return verifyPinned(client, manifest, { roles, profile, auctionId: "1" }, undefined, async (pinned) => {
+  return verifyPinned(client, manifest, { roles, profile, auctionId: "1" }, atBlock, async (pinned) => {
     const nextAuctionId = await pinned.readContract({ address: manifest.contracts.auctionHouse, abi: auctionHouseAbi, functionName: "nextAuctionId" });
     const balance = await pinned.getBalance({ address: manifest.contracts.escrowVault });
     assertObserved("fresh nextAuctionId", nextAuctionId, 1n);
@@ -680,7 +686,8 @@ async function main() {
       feeRecipient: args["fee-recipient"], bidderA: args["bidder-a"], bidderB: args["bidder-b"] });
     output = { generatedAt: new Date().toISOString(), sourceCommit, manifest: provenance, ...verified };
   } else if (args.session) {
-    const { session, manifest, provenance } = await loadSession(args.session);
+    const { session, manifest, provenance } = await loadSession(args.session, client);
+    if (session.manifest !== MANIFEST_PATH) await assertExternalPreflightOutput(args.output);
     const verified = await verifyPhase(client, manifest, sessionContext(session, manifest, args.phase));
     output = phaseEvidence(session, provenance, args.phase, verified);
   } else {
@@ -689,6 +696,7 @@ async function main() {
     const manifestPath = path.resolve(args.manifest);
     const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
     assertValidDeploymentJson(manifest, BASE_SEPOLIA_CHAIN_ID);
+    requireEvidence(!String(manifest.source).startsWith("wallet-extension"), "Use a verified wallet session.");
     const context = { phase: args.phase, roles, manifest, auctionId: args["auction-id"], nft: getAddress(args.nft), tokenId: args["token-id"], profile: args.profile };
     output = { generatedAt: new Date().toISOString(), manifestPath, profile: args.profile,
       ...(args.profile === AMOUNT_RANK_PROFILE ? { expectedFormula: AMOUNT_RANK_IDENTITY } : {}), ...await verifyPhase(client, manifest, context) };

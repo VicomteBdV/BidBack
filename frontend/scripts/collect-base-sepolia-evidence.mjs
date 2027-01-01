@@ -7,7 +7,7 @@ import { isDeepStrictEqual } from "node:util";
 import { encodeAbiParameters, toFunctionSelector, isAddress } from "viem";
 import { assertExactRevertCall } from "./local-lifecycle-core.mjs";
 import {
-  PHASES, assertBaseSepoliaChainId, assertLifecyclePhase, calculateCanonicalEconomics,
+  MANIFEST_PATH, PHASES, assertExternalPreflightOutput, assertBaseSepoliaChainId, assertLifecyclePhase, calculateCanonicalEconomics,
   exactKeys, loadSession, phaseEvidence, publicBlock, readOnlyClient, requireEvidence,
   sessionContext, uintString, validateSession, verifyPhase
 } from "./verify-base-sepolia-lifecycle.mjs";
@@ -108,6 +108,14 @@ export async function collectTransactions(client, session, manifest, hashes) {
       tx.blockHash.toLowerCase() === block.hash && receipt.blockHash.toLowerCase() === block.hash &&
       amount(tx.blockNumber) === block.number && amount(receipt.blockNumber) === block.number, id);
     check(Number.isSafeInteger(tx.transactionIndex) && tx.transactionIndex >= 0 && tx.transactionIndex === receipt.transactionIndex, id);
+    if (session.manifest !== MANIFEST_PATH) {
+      check(tx.chainId === 84532 && ["legacy", "eip2930", "eip1559"].includes(tx.type) && tx.type === receipt.type &&
+        [tx, receipt].every(item => !("authorizationList" in item || "authorization_list" in item)) &&
+        (id === "P1" || receipt.contractAddress === null) && receipt.gasUsed > 0n, id);
+      const canonical = await client.getBlock({ blockNumber: receipt.blockNumber });
+      check(canonical.number === receipt.blockNumber && canonical.hash.toLowerCase() === block.hash &&
+        canonical.transactions[tx.transactionIndex].toLowerCase() === hash.toLowerCase(), id);
+    }
     check(sameAddress(tx.from, session.roles[ACTORS[id]]) && sameAddress(receipt.from, tx.from), id);
     const action = expected[id];
     check(action.to === null ? tx.to === null && receipt.to === null && sameAddress(receipt.contractAddress, session.nft.address)
@@ -187,7 +195,20 @@ export async function assembleEvidence(client, bundle, input, snapshots) {
   const session = validateSession(rawSession);
   const hashes = validateTransactionInput(input, session, provenance);
   const ordered = validateSnapshots(snapshots, session, manifest, provenance);
+  const wallet = session.manifest !== MANIFEST_PATH;
+  check(wallet === String(manifest.source).startsWith("wallet-extension-v2:"), "manifest origin");
+  if (wallet) {
+    const { assertWalletBinding } = await import("./wallet-manifest.mjs");
+    assertWalletBinding(bundle);
+    check(bundle.mint?.creation.hash === hashes.P1 && bundle.mint.manifestChecksum === provenance.checksum &&
+      bundle.proof?.transactions?.length === 15 && provenance.path === session.manifest &&
+      bundle.proof.sourceCommit === session.sourceCommit && isDeepStrictEqual(bundle.proof.roles, session.roles), "wallet session binding");
+    const all = [...Object.values(hashes), bundle.mint.mint.hash, ...bundle.proof.transactions.map(tx => tx.hash)];
+    check(new Set(all.map(h => h.toLowerCase())).size === 28, "wallet hash replay");
+  }
   const transactions = await collectTransactions(client, session, manifest, hashes);
+  if (wallet) check(transactions[0].blockHash === bundle.mint.creation.block.hash &&
+    BigInt(transactions[1].blockNumber) > BigInt(bundle.mint.mint.block.number), "T1 must follow verified mint");
   const verifiedSnapshots = [];
   for (let index = 0; index < ordered.length; index++) {
     const snapshot = ordered[index];
@@ -212,11 +233,16 @@ export async function assembleEvidence(client, bundle, input, snapshots) {
   for (const record of transactions) {
     check((await client.getBlock({ blockNumber: BigInt(record.blockNumber) })).hash.toLowerCase() === record.blockHash, "transaction block changed during assembly");
   }
+  if (wallet) {
+    const { recheckWalletBlocks } = await import("./wallet-manifest.mjs");
+    await recheckWalletBlocks(client, [{ block: bundle.proof.initial }, ...bundle.proof.transactions, bundle.mint.creation, bundle.mint.mint]);
+  }
   return { schemaVersion: session.schemaVersion,
     ...(session.schemaVersion === 2 ? { profile: session.profile, expectedFormula: session.expectedFormula } : {}), status: "complete", session, manifest: provenance, contracts: manifest.contracts,
     generatedAt: new Date().toISOString(), transactions, snapshots: verifiedSnapshots, duplicateSimulations,
     finalBeforeSimulations: before, finalAfterSimulations: after,
-    sourceVerification: "pending-not-evidenced", coreDeploymentTransactions: "pending-not-evidenced",
+    sourceVerification: "pending-not-evidenced", coreDeploymentTransactions: wallet ? bundle.proof : "pending-not-evidenced",
+    ...(wallet ? { smokeMint: bundle.mint } : {}),
     manualWalletObservations: "pending-not-evidenced", readinessGateAdvanced: false };
 }
 
@@ -231,7 +257,8 @@ export async function writeEvidenceDirectory(directory, produce) {
       `Manifest SHA-256: ${evidence.manifest.checksum}\n\n` +
       `All 12 transactions and 11 phase snapshots verified. Five duplicate eth_call simulations returned the expected custom errors; final lifecycle passed afterward.\n\n` +
       `Public receipt/block/log data and historical phase checks are retained in public-evidence.json.\n\n` +
-      `Source verification, core deployment receipts and manual browser/wallet observations remain pending/not evidenced. This package does not advance a readiness gate or issue an independent review verdict.\n`;
+      (evidence.smokeMint ? "The 15 verified wallet deployment records and separate smoke mint are included. Keep this bundle private. " : "Core deployment receipts remain pending/not evidenced. ") +
+      `Source verification and manual browser/wallet observations remain pending/not evidenced. This package does not advance a readiness gate or issue an independent review verdict.\n`;
     await writeFile(path.join(directory, "REPORT.md"), report, { flag: "wx" });
     // The machine-readable success artifact is written last.
     await writeFile(path.join(directory, "public-evidence.json"), `${JSON.stringify(evidence, null, 2)}\n`, { flag: "wx" });
@@ -257,15 +284,17 @@ export function parseCollectorArgs(argv) {
 
 async function main() {
   const args = parseCollectorArgs(process.argv.slice(2));
+  const client = readOnlyClient(args["rpc-url"]);
+  const bundle = await loadSession(args.session, client);
+  if (bundle.session.manifest !== MANIFEST_PATH) await assertExternalPreflightOutput(args.output);
   await writeEvidenceDirectory(path.resolve(args.output), async () => {
-    const bundle = await loadSession(args.session);
     const input = JSON.parse(await readFile(args.transactions, "utf8"));
     const entries = await readdir(args.snapshots, { withFileTypes: true });
     check(entries.length === PHASES.length && entries.every((entry) => entry.isFile() && entry.name.endsWith(".json")), "snapshot directory contents");
     const snapshots = await Promise.all(entries.map(async (entry) => JSON.parse(await readFile(path.join(args.snapshots, entry.name), "utf8"))));
-    return assembleEvidence(readOnlyClient(args["rpc-url"]), bundle, input, snapshots);
+    return assembleEvidence(client, bundle, input, snapshots);
   });
-  console.log("[OK] Complete public evidence written; independent review required.");
+  console.log("[OK] Evidence written. Keep private pending independent review.");
 }
 
 if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {

@@ -1,5 +1,8 @@
-import { decodeFunctionResult, encodeFunctionData, sha256, type Abi, type Address, type Hex } from "viem";
+import { decodeFunctionResult, encodeFunctionData, keccak256, parseAbi, sha256, type Abi, type Address, type Hex } from "viem";
 import artifacts from "@/contracts/testnetDeploymentArtifacts.json";
+import smoke from "@/contracts/smokeNftArtifact.json";
+import type { FiveWalletConfig, WalletCheckpoint } from "./fiveWalletSetup";
+import { checkWalletRecord, smokeRuntime, walletSequence } from "./walletSequence.mjs";
 import { verifyRelay } from "./testnetDeploymentRelay";
 import { amountRankParamsControllerAbi } from "@/contracts/paramsControllerAbi";
 import { createUnsignedTestnetDeploymentPlan, deploymentChainId, type DeploymentContext, type DeploymentModule,
@@ -94,13 +97,20 @@ export async function confirmTestnetDeployment(
   client: DeploymentReadClient,
   config: DeploymentConfirmationConfig,
   selectedContext: DeploymentContext,
-  transactionHashes: readonly Hex[]
+  transactionHashes: readonly Hex[],
+  five?: Readonly<{ config: FiveWalletConfig; anchor?: WalletCheckpoint }>
 ): Promise<DeploymentConfirmationResult> {
   try {
     // Capture every caller-controlled input and the request function before the first await.
     const plan = createUnsignedTestnetDeploymentPlan(config);
     const context = Object.freeze({ ...selectedContext });
-    if (!Array.isArray(transactionHashes) || transactionHashes.length > 15 || !transactionHashes.every(hash)) fail("input");
+    const steps = five && walletSequence(five.config, plan.startingNonce, artifacts, smoke);
+    const checkpoint = five?.anchor && { ...five.anchor };
+    const accounts = five && [...new Set(Object.values(five.config.roles))];
+    if (five && (five.config.roles.deployer !== plan.roles.deployer || five.config.roles.finalOwner !== plan.roles.finalOwner ||
+      five.config.roles.feeRecipient !== plan.roles.feeRecipient || five.config.sourceCommit !== process.env.BIDBACK_SETUP_SOURCE ||
+      (!checkpoint && transactionHashes.length))) fail("input");
+    if (!Array.isArray(transactionHashes) || transactionHashes.length > (steps?.length ?? 15) || !transactionHashes.every(hash)) fail("input");
     const hashes = Object.freeze([...transactionHashes]);
     if (new Set(hashes.map(value => value.toLowerCase())).size !== hashes.length ||
       !Number.isSafeInteger(context.nonce) || context.nonce < plan.startingNonce + Math.min(hashes.length, 6) ||
@@ -122,16 +132,35 @@ export async function confirmTestnetDeployment(
     const selector = Object.freeze({ blockHash: anchor.hash, requireCanonical: true as const });
     const blocks = new Map<bigint, Block>();
     const blockHeights = new Map<string, bigint>([[anchor.hash.toLowerCase(), anchor.number]]);
+    if (checkpoint) {
+      const initial = block(await read("eth_getBlockByNumber", [checkpoint.number, false]));
+      if (initial.number !== quantity(checkpoint.number, "input") || !same(initial.hash, checkpoint.hash) ||
+          initial.number > anchor.number) fail("canonicality");
+      if (quantity(await read("eth_getTransactionCount", [plan.roles.deployer,
+        { blockHash: initial.hash, requireCanonical: true }]), "nonce") !== BigInt(plan.startingNonce)) fail("nonce");
+      blocks.set(initial.number, initial);
+      blockHeights.set(initial.hash.toLowerCase(), initial.number);
+    }
+    if (accounts) for (const role of accounts) {
+      if (await read("eth_getCode", [role, selector]) !== "0x") fail("code");
+    }
     const observations: DeploymentObservation[] = [];
     let nonce = plan.startingNonce;
     for (let index = 0; index < hashes.length; index++) {
-      const expected = plan.next({ ...context, nonce }, observations)!;
+      const expected = index < 15 ? plan.next({ ...context, nonce }, observations)! : steps![index].intent;
       const tx = await read("eth_getTransactionByHash", [hashes[index]]);
       const receipt = await read("eth_getTransactionReceipt", [hashes[index]]);
       const observed = observation(tx, receipt, expected.stepId, hashes[index]);
       const relayed = !same(observed.transaction.from, plan.roles.deployer);
       if (!relayed) nonce++;
-      try { plan.next({ ...context, nonce }, [...observations, observed]); } catch { fail("transaction"); }
+      try {
+        if (steps) {
+          checkWalletRecord(steps[index], hashes[index], tx, receipt);
+          const previous = observations.at(-1)?.transaction.blockNumber ?? quantity(checkpoint?.number, "canonicality");
+          if (observed.transaction.blockNumber <= previous) fail("canonicality");
+        }
+        if (index < 15) plan.next({ ...context, nonce }, [...observations, observed]);
+      } catch (error) { if (error instanceof Blocked) throw error; fail("transaction"); }
       if (observed.transaction.blockNumber >= anchor.number) fail("canonicality"); // At least two observed confirmations.
       let canonical = blocks.get(observed.transaction.blockNumber);
       if (!canonical) {
@@ -162,6 +191,7 @@ export async function confirmTestnetDeployment(
       const input = encodeFunctionData({ abi, functionName });
       const output = await read("eth_call", [Object.freeze({ to, data: input }), selector]);
       if (!data(output)) fail("state");
+      if (steps && functionName === "params" && output.length !== 2 + 20 * 64) fail("state");
       try { return decodeFunctionResult({ abi, functionName, data: output }); } catch { fail("state"); }
     }
     async function expectedAddress(to: Address, name: string, expected: Address) {
@@ -193,6 +223,25 @@ export async function confirmTestnetDeployment(
       }
       if (await view(created.AuctionHouse, "nextAuctionId") !== 1n) fail("state");
     }
+    if (steps && observations.length >= 16) {
+      const nft = steps[15].contractAddress!;
+      const code = await read("eth_getCode", [nft, selector]);
+      if (!data(code) || keccak256(code) !== smokeRuntime) fail("code");
+      const abi = parseAbi(["function nextTokenId() view returns (uint256)", "function ownerOf(uint256) view returns (address)",
+        "function getApproved(uint256) view returns (address)", "function isApprovedForAll(address,address) view returns (bool)"]);
+      const seller = five!.config.roles.seller;
+      const minted = observations.length === 17;
+      if (await view(nft, "nextTokenId", abi) !== (minted ? 2n : 1n)) fail("state");
+      if (minted) {
+        for (const [functionName, args, expected] of [["ownerOf", [1n], seller], ["getApproved", [1n], zero],
+          ["isApprovedForAll", [seller, created.NFTVault!], false]] as const) {
+          const output = await read("eth_call", [{ to: nft, data: encodeFunctionData({ abi, functionName, args }) }, selector]);
+          if (!data(output) || output.length !== 66) fail("state");
+          const value = decodeFunctionResult({ abi, functionName, data: output });
+          if (expected === false ? value !== false : !same(value, expected)) fail("state");
+        }
+      }
+    }
     if (context.nonce !== nonce) fail("nonce");
     const nextNonce = BigInt(nonce);
     if (quantity(await read("eth_getTransactionCount", [plan.roles.deployer, selector]), "nonce") !== nextNonce) fail("nonce");
@@ -205,7 +254,7 @@ export async function confirmTestnetDeployment(
     // Read pending only after the potentially longer block rechecks to reduce the freshness window.
     if (quantity(await read("eth_getTransactionCount", [plan.roles.deployer, "pending"]), "nonce") !== nextNonce) fail("nonce");
     await checkChain();
-    const next = plan.next(context, observations);
+    const next = observations.length < 15 ? plan.next(context, observations) : steps?.[observations.length]?.intent ?? null;
     return Object.freeze({ status: "verified", anchor: Object.freeze({ number: anchor.number, hash: anchor.hash }),
       observations: Object.freeze(observations), next, scope: "trusted-rpc-observation; not-wallet-capability-or-L1-finality" });
   } catch (error) {

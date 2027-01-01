@@ -6,7 +6,8 @@ import { targetChain, targetChainId } from "@/lib/chains";
 const unavailable = "Connected wallet is unavailable or has changed. Reconnect your wallet and try again.";
 
 /** Resolve only the selected wagmi connection; never fall back to a global provider. */
-export async function getConnectedWalletProvider(config: Config, connector: Connector | undefined, account?: Address) {
+export async function getConnectedWalletProvider(config: Config, connector: Connector | undefined, account?: Address,
+  beforeSend?: (provider: EIP1193Provider) => void) {
   function assertConnection() {
     const active = getAccount(config);
     if (!connector || !active.isConnected || active.connector?.uid !== connector.uid ||
@@ -41,6 +42,9 @@ export async function getConnectedWalletProvider(config: Config, connector: Conn
       if (Number(chainId) !== targetChainId) throw new Error("Wrong network. Switch your connected wallet to the target chain.");
       if (await resolveProvider() !== provider) throw new Error(unavailable);
     }
+    // Keep this guard synchronous and adjacent to the native request. Setup
+    // may have changed during the last account, chain or connector read.
+    if (args.method === "eth_sendTransaction") beforeSend?.(provider);
     return provider.request(args as Parameters<EIP1193Provider["request"]>[0]) as never;
   };
   return { request };

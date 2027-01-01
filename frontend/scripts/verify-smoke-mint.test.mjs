@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -17,10 +18,13 @@ function fixture() {
   const bundle = { session, ...manifestProvenance(Buffer.from(JSON.stringify({ ...manifest,
     generatedAt: "2026-12-30T00:00:00.000Z", source: "foundry-broadcast:DeployTestnet.s.sol" }))) };
   const client = lifecycleClient(AMOUNT_RANK_PROFILE);
+  const { creationBytecode } = JSON.parse(readFileSync(new URL("../src/contracts/smokeNftArtifact.json", import.meta.url), "utf8"));
+  client.getBytecode = async () => "0x" + creationBytecode.slice(-5482);
   const read = client.readContract;
   const owners = { 110: roles.seller, 112: roles.seller };
   client.readContract = async (args) => {
     if (args.functionName === "nextAuctionId") return 1n;
+    if (args.functionName === "nextTokenId") return args.blockNumber === 109n ? 1n : 2n;
     if (args.functionName === "ownerOf") return owners[args.blockNumber];
     if (args.functionName === "getApproved") return address(0);
     if (args.functionName === "isApprovedForAll") return false;
@@ -31,7 +35,7 @@ function fixture() {
     hash: hash(i + 1), blockHash: hash(number), blockNumber: number, transactionIndex: 0,
     from: roles.owner, to: i ? nft : null, chainId: 84532, nonce: i + 6, value: 0n, type: "eip1559",
     input: i ? encodeFunctionData({ abi, functionName: "mint", args: [roles.seller] })
-      : encodeDeployData({ abi, bytecode: "0x6000", args: ["BidBack Base Sepolia Smoke NFT - No Value", "BB-SMOKE"] })
+      : encodeDeployData({ abi, bytecode: creationBytecode, args: ["BidBack Base Sepolia Smoke NFT - No Value", "BB-SMOKE"] })
   }));
   const receipts = txs.map((tx, i) => ({
     ...tx, transactionHash: tx.hash, contractAddress: i ? null : nft, status: "success", gasUsed: 50000n,
@@ -71,6 +75,10 @@ for (const [label, change] of [
   ["wrong auction", (f) => { f.session.auctionId = "2"; }],
   ["role collision", (f) => { f.session.roles.bidderA = nft; }],
   ["different contract", (f) => { f.receipts[0].contractAddress = roles.owner; }],
+  ["different bytecode with identical constructor", (f) => { f.txs[0].input = "0x00" + f.txs[0].input.slice(4); }],
+  ["unexpected runtime", (f) => { f.client.getBytecode = async () => "0x6000"; }],
+  ["front-run mint", (f) => { const read = f.client.readContract;
+    f.client.readContract = args => args.functionName === "nextTokenId" ? 3n : read(args); }],
   ["different constructor", (f) => { f.txs[0].input += "00"; }],
   ["wrong caller", (f) => { f.txs[1].from = roles.bidderB; }],
   ["unexpected authorization", (f) => { f.txs[1].authorizationList = [{}]; }],
